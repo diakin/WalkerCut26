@@ -12,8 +12,10 @@ NEWER_FUNCTIONS="GetSystemTimePreciseAsFileTime CreateFile2 CopyFile2 WaitOnAddr
 failed=0
 for exe in "$@"; do
   imports=$($OBJDUMP -p "$exe" | awk '/DLL Name:/{dll=$3; next} dll && NF==3 && $2 ~ /^[0-9]+$/ {print dll" "$3}')
-  for dll in $(echo "$imports" | awk '{print $1}' | sort -u); do
-    case " $ALLOWED_DLLS " in
+  # DLL names are compared without case: FPC writes kernel32.dll, MinGW KERNEL32.dll
+  allowed=$(echo "$ALLOWED_DLLS" | tr 'A-Z' 'a-z')
+  for dll in $(echo "$imports" | awk '{print tolower($1)}' | sort -u); do
+    case " $allowed " in
       *" $dll "*) ;;
       *) echo "$exe: imports $dll, not checked for Windows 7"; failed=1 ;;
     esac

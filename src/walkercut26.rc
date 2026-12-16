@@ -1,0 +1,3 @@
+// WalkerCut26: the icon and the manifest (themed controls of Windows, DPI)
+MAINICON ICON "walkercut26.ico"
+1 24 "walkercut26.manifest"

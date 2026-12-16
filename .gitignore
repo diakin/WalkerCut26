@@ -1,1 +1,4 @@
 dist/
+src/lib/
+src/walkercut26.res
+src/*.lps
