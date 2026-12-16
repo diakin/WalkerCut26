@@ -1,0 +1,68 @@
+# WalkerCut26: build at every push to main; a release with "[release]" in the message of any
+# commit of the push, or a manual run with release=true.
+name: build
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - "**.md"
+  workflow_dispatch:
+    inputs:
+      release:
+        description: "Publish a release"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    # only in the public repository: there GitHub Actions costs nothing
+    if: github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - name: Checkout (full history for the build number)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          filter: blob:none
+
+      - name: Tools
+        timeout-minutes: 20
+        run: |
+          for attempt in 1 2 3; do
+            if timeout 300 sudo apt-get update -q -o Acquire::Retries=3 -o Acquire::http::Timeout=30 \
+              && timeout 900 sudo apt-get install -y -q -o Acquire::Retries=3 -o Acquire::http::Timeout=30 \
+                   gcc-mingw-w64-x86-64 binutils-mingw-w64-x86-64 nasm pkg-config zip; then
+              break
+            fi
+            echo "apt: attempt $attempt failed"
+            sleep 15
+          done
+          # win32 threads: no libwinpthread-1.dll next to the programs
+          x86_64-w64-mingw32-gcc -v 2>&1 | grep -i "thread model"
+
+      - name: FFmpeg for Windows 7
+        run: tools/build_ffmpeg.sh /tmp/ffmpeg_build
+
+      - name: Windows 7 check
+        run: tools/check_win7.sh dist/ffmpeg/ffmpeg.exe dist/ffmpeg/ffprobe.exe
+
+      - name: Release
+        if: (github.event_name == 'workflow_dispatch' && inputs.release) || (github.event_name == 'push' && contains(toJSON(github.event.commits.*.message), '[release]'))
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          number=$(git rev-list --count HEAD)
+          package=release/WalkerCut26-ffmpeg-win64
+          mkdir -p $package
+          cp dist/ffmpeg/* bat/*.bat README.md LICENSE $package/
+          (cd release && zip -q -r -9 WalkerCut26-ffmpeg-win64.zip WalkerCut26-ffmpeg-win64)
+          git log -1 --format='%s%n%n%b' | grep -v -e '^Co-Authored-By:' -e '^Claude-Session:' > notes.txt
+          printf '\nСборка %s (%s).\n' "$number" "$(git log -1 --format=%cd --date=format:%d.%m.%Y)" >> notes.txt
+          printf 'WalkerCut26-ffmpeg-win64.zip — ffmpeg.exe и ffprobe.exe для Windows 7 и новее (64 бита) и bat-файлы: перетащите видео на shrink-480p.bat или shrink-720p.bat, рядом появится уменьшенная копия.\n' >> notes.txt
+          gh release create "build-$number" release/WalkerCut26-ffmpeg-win64.zip \
+            --target "$GITHUB_SHA" --title "WalkerCut26 $number" --notes-file notes.txt --latest
