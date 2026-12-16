@@ -63,6 +63,6 @@ jobs:
           (cd release && zip -q -r -9 WalkerCut26-ffmpeg-win64.zip WalkerCut26-ffmpeg-win64)
           git log -1 --format='%s%n%n%b' | grep -v -e '^Co-Authored-By:' -e '^Claude-Session:' > notes.txt
           printf '\nСборка %s (%s).\n' "$number" "$(git log -1 --format=%cd --date=format:%d.%m.%Y)" >> notes.txt
-          printf 'WalkerCut26-ffmpeg-win64.zip — ffmpeg.exe и ffprobe.exe для Windows 7 и новее (64 бита) и bat-файлы: перетащите видео на shrink-480p.bat или shrink-720p.bat, рядом появится уменьшенная копия.\n' >> notes.txt
+          printf 'WalkerCut26-ffmpeg-win64.zip — ffmpeg.exe и ffprobe.exe для Windows 7 и новее (64 бита) и bat-файлы: shrink-480p.bat "путь к видео" (или без параметров — спросит путь), рядом появится уменьшенная копия; подробно — README.md.\n' >> notes.txt
           gh release create "build-$number" release/WalkerCut26-ffmpeg-win64.zip \
             --target "$GITHUB_SHA" --title "WalkerCut26 $number" --notes-file notes.txt --latest
