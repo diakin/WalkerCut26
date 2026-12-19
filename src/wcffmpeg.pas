@@ -70,6 +70,7 @@ type
     FLineBuffer: string;
     FErrorText: string;
     FTarget: string;
+    FWorkDir: string;
     FStartTick: QWord;
     procedure ReadPipes;
     procedure TakeLine(const Line: string);
@@ -85,6 +86,8 @@ type
     property Speed: string read FSpeed;
     property ErrorText: string read FErrorText;
     property Target: string read FTarget;
+    { the current folder of ffmpeg ('' : not set); the two-pass log is written there }
+    property WorkDir: string read FWorkDir write FWorkDir;
   end;
 
   TExportMode = (emFast, emAccurate);
@@ -94,6 +97,7 @@ type
     MaxHeight: Integer;        { 0: as in the source }
     Crf: Integer;
     Preset: string;
+    TargetMB: Integer;         { > 0: fit the file into so many MB (two passes, a bit rate) instead of the CRF }
   end;
 
 function ToolPath(const ToolName: string): string;
@@ -621,6 +625,8 @@ begin
   FTarget := Target;
   FStartTick := GetTickCount64;
   FProcess := NewProcess('ffmpeg');
+  if FWorkDir <> '' then
+    FProcess.CurrentDirectory := FWorkDir;
   for Index := 0 to High(Args) do
     FProcess.Parameters.Add(Args[Index]);
   try
@@ -726,7 +732,7 @@ begin
   FreeAndNil(FProcess);
   FState := esCanceled;
   { an unfinished file is not a video: removed }
-  if FileExists(FTarget) then
+  if (FTarget <> '') and FileExists(FTarget) then
     DeleteFile(FTarget);
 end;
 

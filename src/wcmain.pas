@@ -34,6 +34,15 @@ type
     QualityBar: TTrackBar;
     SpeedLabel: TLabel;
     SpeedBox: TComboBox;
+    SizeRow: TPanel;
+    SizeCheck: TCheckBox;
+    SizeEdit: TEdit;
+    SizeNote: TLabel;
+    BatchButton: TButton;
+    SelectFolderDialog: TSelectDirectoryDialog;
+    BatchRunning: Boolean;
+    BatchFolder: string;
+    BatchCount: Integer;
     OutputLabel: TLabel;
     OutputPanel: TPanel;
     OutputEdit: TEdit;
@@ -133,6 +142,10 @@ type
     procedure SaveListClick(Sender: TObject);
     procedure JoinClick(Sender: TObject);
     procedure PieceSelect(Sender: TObject; Item: TListItem; Selected: Boolean);
+    procedure UpdateSizeNote;
+    procedure SizeChange(Sender: TObject);
+    function SizeAccepted(const Settings: TExportSettings; Seconds: Double; HasAudio: Boolean): Boolean;
+    procedure BatchClick(Sender: TObject);
     procedure StartPlayback(FromSeconds, UntilSeconds: Double);
     procedure StopPlayback;
     procedure TogglePlay;
@@ -239,10 +252,12 @@ begin
   TopPanel.ChildSizing.TopBottomSpacing := 6;
   TopPanel.ChildSizing.HorizontalSpacing := 8;
   TopPanel.ChildSizing.Layout := cclLeftToRightThenTopToBottom;
-  TopPanel.ChildSizing.ControlsPerLine := 5;
+  TopPanel.ChildSizing.ControlsPerLine := 6;
   OpenButton := AddButton(TopPanel, 120, @OpenClick);
   ExportButton := AddButton(TopPanel, 120, @ExportClick);
   CancelButton := AddButton(TopPanel, 120, @CancelClick);
+  BatchButton := AddButton(TopPanel, 110, @BatchClick);
+  BatchButton.ShowHint := True;
   LanguageLabel := TLabel.Create(Self);
   LanguageLabel.Parent := TopPanel;
   LanguageLabel.Layout := tlCenter;
@@ -318,6 +333,29 @@ begin
   QualityValue := AddLabel(RightPanel, NextTop);
   QualityValue.BorderSpacing.Top := 0;
   QualityValue.Font.Color := clGrayText;
+  Inc(NextTop, 20);
+  { instead of the CRF: a size of the file (two passes) }
+  SizeRow := TPanel.Create(Self);
+  SizeRow.Parent := RightPanel;
+  SizeRow.Align := alTop;
+  SizeRow.Top := NextTop;
+  SizeRow.Height := 28;
+  SizeRow.BevelOuter := bvNone;
+  SizeRow.BorderSpacing.Top := 6;
+  SizeEdit := TEdit.Create(Self);
+  SizeEdit.Parent := SizeRow;
+  SizeEdit.Align := alRight;
+  SizeEdit.Width := 70;
+  SizeEdit.Text := '50';
+  SizeEdit.OnChange := @SizeChange;
+  SizeCheck := TCheckBox.Create(Self);
+  SizeCheck.Parent := SizeRow;
+  SizeCheck.Align := alClient;
+  SizeCheck.OnChange := @SizeChange;
+  Inc(NextTop, 34);
+  SizeNote := AddLabel(RightPanel, NextTop);
+  SizeNote.BorderSpacing.Top := 0;
+  SizeNote.Font.Color := clGrayText;
   Inc(NextTop, 20);
   SpeedLabel := AddLabel(RightPanel, NextTop);
   Inc(NextTop, 20);
@@ -482,6 +520,7 @@ begin
   PollTimer.OnTimer := @PollTimerTick;
   PollTimer.Enabled := True;
 
+  SelectFolderDialog := TSelectDirectoryDialog.Create(Self);
   OpenDialog := TOpenDialog.Create(Self);
   OpenDialog.Options := OpenDialog.Options + [ofFileMustExist];
   SaveDialog := TSaveDialog.Create(Self);
@@ -517,6 +556,11 @@ begin
   HeightBox.ItemIndex := Saved;
   QualityLabel.Caption := Tr(txtQuality);
   QualityValue.Caption := IntToStr(QualityBar.Position) + ' — ' + Tr(txtQualityNote);
+  SizeCheck.Caption := Tr(txtTargetSize);
+  UpdateSizeNote;
+  BatchButton.Caption := Tr(txtBatch);
+  BatchButton.Hint := Tr(txtBatchHint);
+  SelectFolderDialog.Title := Tr(txtBatchTitle);
   SpeedLabel.Caption := Tr(txtSpeed);
   OutputLabel.Caption := Tr(txtOutput);
   BrowseButton.Caption := Tr(txtBrowse);
@@ -587,6 +631,9 @@ begin
     ModeGroup.ItemIndex := Ini.ReadInteger('export', 'mode', 1);
     SavedHeight := Ini.ReadInteger('export', 'height', 0);
     QualityBar.Position := Ini.ReadInteger('export', 'crf', 26);
+    SizeEdit.Text := IntToStr(Ini.ReadInteger('export', 'sizemb', 50));
+    SizeCheck.Checked := Ini.ReadBool('export', 'sizeon', False);
+    SelectFolderDialog.InitialDir := Ini.ReadString('window', 'batchfolder', '');
     SpeedBox.ItemIndex := SpeedBox.Items.IndexOf(Ini.ReadString('export', 'preset', 'veryfast'));
     if SpeedBox.ItemIndex < 0 then
       SpeedBox.ItemIndex := 2;
@@ -624,6 +671,10 @@ begin
       if (HeightIndex >= 0) and (HeightIndex <= High(HeightValues)) then
         Ini.WriteInteger('export', 'height', HeightValues[HeightIndex]);
       Ini.WriteInteger('export', 'crf', QualityBar.Position);
+      Ini.WriteInteger('export', 'sizemb', StrToIntDef(Trim(SizeEdit.Text), 50));
+      Ini.WriteBool('export', 'sizeon', SizeCheck.Checked);
+      if SelectFolderDialog.InitialDir <> '' then
+        Ini.WriteString('window', 'batchfolder', SelectFolderDialog.InitialDir);
       Ini.WriteString('export', 'preset', SpeedBox.Text);
       if OpenDialog.InitialDir <> '' then
         Ini.WriteString('window', 'folder', OpenDialog.InitialDir);
@@ -950,6 +1001,8 @@ begin
   if FileExists(Target) and
     (MessageDlg(Format(Tr(txtOverwrite), [Target]), mtConfirmation, [mbYes, mbNo], 0) <> mrYes) then
     Exit;
+  if (Settings.Mode = emAccurate) and not SizeAccepted(Settings, Pieces.TotalLength, True) then
+    Exit;
   try
     BuildJoinJob(Pieces, Target, Settings, Job, TempDir);
   except
@@ -960,6 +1013,7 @@ begin
     end;
   end;
   JoinRunning := True;
+  BatchRunning := False;
   Job.Start(Target, TempDir);
   ExportProgress.Position := 0;
   StatusLabel.Caption := Tr(txtBusy);
@@ -1111,6 +1165,8 @@ begin
     Result.MaxHeight := HeightValues[HeightBox.ItemIndex];
   Result.Crf := QualityBar.Position;
   Result.Preset := SpeedBox.Text;
+  if SizeCheck.Checked then
+    Result.TargetMB := StrToIntDef(Trim(SizeEdit.Text), 0);
   if Result.Preset = '' then
     Result.Preset := 'veryfast';
 end;
@@ -1168,7 +1224,7 @@ begin
   if Media.Valid and ParseTime(StartEdit.Text, StartSec) and ParseTime(EndEdit.Text, EndSec) and (EndSec > StartSec) then
     LengthLabel.Caption := Tr(txtPieceLength) + ': ' + FormatTime(EndSec - StartSec)
   else
-    LengthLabel.Caption := Tr(txtPieceLength) + ': —';
+    LengthLabel.Caption := Tr(txtPieceLength) + ': —';  UpdateSizeNote;
 end;
 
 procedure TMainWindow.UpdateControls;
@@ -1183,7 +1239,10 @@ begin
   CancelButton.Enabled := Running;
   ModeGroup.Enabled := not Running;
   HeightBox.Enabled := (ModeGroup.ItemIndex = 1) and not Running;
-  QualityBar.Enabled := (ModeGroup.ItemIndex = 1) and not Running;
+  QualityBar.Enabled := (ModeGroup.ItemIndex = 1) and not Running and not SizeCheck.Checked;
+  SizeCheck.Enabled := (ModeGroup.ItemIndex = 1) and not Running;
+  SizeEdit.Enabled := (ModeGroup.ItemIndex = 1) and not Running and SizeCheck.Checked;
+  BatchButton.Enabled := not Running;
   SpeedBox.Enabled := (ModeGroup.ItemIndex = 1) and not Running;
   if ModeGroup.ItemIndex = 0 then
     ModeNote.Caption := Tr(txtModeFastNote)
@@ -1222,7 +1281,7 @@ procedure TMainWindow.ExportClick(Sender: TObject);
 var
   StartSec, EndSec: Double;
   Target: string;
-  Args: TStringArray;
+  TempDir: string;
 begin
   if not Media.Valid then
     Exit;
@@ -1257,11 +1316,20 @@ begin
   if FileExists(Target) and
     (MessageDlg(Format(Tr(txtOverwrite), [Target]), mtConfirmation, [mbYes, mbNo], 0) <> mrYes) then
     Exit;
-  Args := BuildExportArgs(Media.FileName, Target, StartSec, EndSec - StartSec, GetSettings, Media);
-  Job.Clear;
-  Job.AddStep(Args, EndSec - StartSec, Target);
+  if not SizeAccepted(GetSettings, EndSec - StartSec, Media.HasAudio) then
+    Exit;
+  try
+    BuildExportJob(Media, Target, StartSec, EndSec - StartSec, GetSettings, Job, TempDir);
+  except
+    on Error: Exception do
+    begin
+      MessageDlg(Error.Message, mtError, [mbOK], 0);
+      Exit;
+    end;
+  end;
   JoinRunning := False;
-  Job.Start(Target, '');
+  BatchRunning := False;
+  Job.Start(Target, TempDir);
   ExportProgress.Position := 0;
   StatusLabel.Caption := Tr(txtBusy);
   SaveSettings;
@@ -1318,6 +1386,141 @@ begin
   if Media.Valid and not Typed then
     OutputEdit.Text := DefaultTarget;
   UpdateControls;
+end;
+
+{ the bit rate the size gives the piece marked now }
+procedure TMainWindow.UpdateSizeNote;
+var
+  StartSec, EndSec: Double;
+  SizeMB: Integer;
+begin
+  SizeNote.Caption := '';
+  SizeMB := StrToIntDef(Trim(SizeEdit.Text), 0);
+  if not SizeCheck.Checked or (SizeMB <= 0) or not Media.Valid then
+    Exit;
+  if not ParseTime(StartEdit.Text, StartSec) or not ParseTime(EndEdit.Text, EndSec) or (EndSec <= StartSec) then
+    Exit;
+  SizeNote.Caption := Format(Tr(txtTargetNote), [TargetVideoBitrate(SizeMB, EndSec - StartSec, Media.HasAudio)]);
+end;
+
+procedure TMainWindow.SizeChange(Sender: TObject);
+begin
+  UpdateSizeNote;
+  UpdateControls;
+end;
+
+{ a size that leaves little for the video is asked about; a wrong number is refused }
+function TMainWindow.SizeAccepted(const Settings: TExportSettings; Seconds: Double; HasAudio: Boolean): Boolean;
+var
+  Bitrate: Integer;
+begin
+  Result := True;
+  if (Settings.Mode <> emAccurate) or not SizeCheck.Checked then
+    Exit;
+  if Settings.TargetMB <= 0 then
+  begin
+    MessageDlg(Tr(txtTargetBad), mtWarning, [mbOK], 0);
+    Exit(False);
+  end;
+  Bitrate := TargetVideoBitrate(Settings.TargetMB, Seconds, HasAudio);
+  if Bitrate < 150 then
+    Result := MessageDlg(Format(Tr(txtTargetLow), [FormatTime(Seconds, False), Settings.TargetMB, Bitrate]),
+      mtConfirmation, [mbYes, mbNo], 0) = mrYes;
+end;
+
+{ every video of one folder, whole, re-encoded with the settings on the right into its subfolder
+  WalkerCut26 }
+procedure TMainWindow.BatchClick(Sender: TObject);
+var
+  Files, Unreadable: TStringList;
+  Sources: array of TMediaInfo;
+  Info: TMediaInfo;
+  Settings: TExportSettings;
+  Folder, OutFolder, SettingsText, HeightText, TempDir: string;
+  Index: Integer;
+begin
+  if Job.State = esRunning then
+    Exit;
+  if not SelectFolderDialog.Execute then
+    Exit;
+  Folder := ExcludeTrailingPathDelimiter(SelectFolderDialog.FileName);
+  if (Folder = '') or not DirectoryExists(Folder) then
+    Exit;
+  SelectFolderDialog.InitialDir := Folder;
+  Settings := GetSettings;
+  Settings.Mode := emAccurate;
+  if SizeCheck.Checked and (Settings.TargetMB <= 0) then
+  begin
+    MessageDlg(Tr(txtTargetBad), mtWarning, [mbOK], 0);
+    Exit;
+  end;
+  Files := TStringList.Create;
+  Unreadable := TStringList.Create;
+  try
+    FindVideoFiles(Folder, Files);
+    Sources := nil;
+    Screen.Cursor := crHourGlass;
+    try
+      for Index := 0 to Files.Count - 1 do
+      begin
+        Info := ProbeMedia(Files[Index]);
+        if Info.Valid and (Info.Duration > 0) then
+        begin
+          SetLength(Sources, Length(Sources) + 1);
+          Sources[High(Sources)] := Info;
+        end
+        else
+          Unreadable.Add(ExtractFileName(Files[Index]));
+      end;
+    finally
+      Screen.Cursor := crDefault;
+    end;
+    if Length(Sources) = 0 then
+    begin
+      MessageDlg(Format(Tr(txtBatchNone), [Folder]), mtInformation, [mbOK], 0);
+      Exit;
+    end;
+    if Unreadable.Count > 0 then
+      MessageDlg(Format(Tr(txtBatchUnreadable), [LineEnding + Unreadable.Text]), mtWarning, [mbOK], 0);
+    OutFolder := IncludeTrailingPathDelimiter(Folder) + 'WalkerCut26';
+    HeightText := HeightBox.Text;
+    if Settings.TargetMB > 0 then
+      SettingsText := Format(Tr(txtSettingsSize), [HeightText, Settings.TargetMB, Settings.Preset])
+    else
+      SettingsText := Format(Tr(txtSettingsCrf), [HeightText, Settings.Crf, Settings.Preset]);
+    if MessageDlg(Format(Tr(txtBatchAsk), [Length(Sources), LineEnding, Folder, LineEnding + LineEnding,
+      SettingsText, LineEnding + LineEnding, LineEnding, OutFolder, LineEnding + LineEnding]),
+      mtConfirmation, [mbYes, mbNo], 0) <> mrYes then
+      Exit;
+    if not ForceDirectories(OutFolder) then
+    begin
+      MessageDlg(Format(Tr(txtExportFailed), [OutFolder]), mtError, [mbOK], 0);
+      Exit;
+    end;
+    try
+      BuildBatchJob(Sources, OutFolder, Settings, Job, TempDir);
+    except
+      on Error: Exception do
+      begin
+        MessageDlg(Error.Message, mtError, [mbOK], 0);
+        Exit;
+      end;
+    end;
+    if PlayMode <> pmNone then
+      StopPlayback;
+    BatchRunning := True;
+    JoinRunning := False;
+    BatchFolder := OutFolder;
+    BatchCount := Length(Sources);
+    Job.Start('', TempDir, True);
+    ExportProgress.Position := 0;
+    StatusLabel.Caption := Tr(txtBusy);
+    SaveSettings;
+    UpdateControls;
+  finally
+    Unreadable.Free;
+    Files.Free;
+  end;
 end;
 
 procedure TMainWindow.QualityChange(Sender: TObject);
@@ -1428,13 +1631,23 @@ begin
           TimeLeft := Job.SecondsLeft;
           if Job.StepCount > 1 then
             StatusText := StatusText + ', ' + Format(Tr(txtStep), [Job.CurrentStep + 1, Job.StepCount]);
+          if BatchRunning then
+            StatusText := StatusText + ', ' + Format(Tr(txtBatchFile), [Job.CurrentTitle]);
           if (Job.Speed <> '') and (TimeLeft >= 0) then
             StatusText := StatusText + ', ' + Format(Tr(txtRemaining), [Job.Speed, FormatTime(TimeLeft, False)]);
           StatusLabel.Caption := StatusText;
         end;
       esDone:
         begin
-          if JoinRunning then
+          if BatchRunning then
+          begin
+            StatusLabel.Caption := Format(Tr(txtBatchDone), [BatchCount - Job.Failures.Count, BatchCount, BatchFolder]);
+            UpdateControls;
+            if Job.Failures.Count > 0 then
+              MessageDlg(Format(Tr(txtBatchFailed), [LineEnding + Job.Failures.Text]), mtWarning, [mbOK], 0);
+            Exit;
+          end
+          else if JoinRunning then
             StatusLabel.Caption := Format(Tr(txtJoinDone), [Job.Target])
           else
           begin

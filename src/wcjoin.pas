@@ -47,6 +47,9 @@ type
     Args: TStringArray;
     Seconds: Double;              { length of the video this run writes: the weight in the progress }
     Target: string;
+    WorkDir: string;              { the current folder of ffmpeg, '' : not set }
+    Group: Integer;               { the steps of one file (two passes) }
+    Title: string;                { the source file, for the status and the list of failures }
   end;
 
   TBatchJob = class
@@ -58,23 +61,30 @@ type
     FTotal, FDoneBefore: Double;
     FTarget, FTempDir, FErrorText: string;
     FStartTick: QWord;
+    FKeepGoing: Boolean;
+    FFailures: TStringList;
     procedure StartStep;
+    procedure Finish;
     procedure RemoveTemp;
   public
     constructor Create;
     destructor Destroy; override;
     procedure Clear;
-    procedure AddStep(const Args: TStringArray; Seconds: Double; const Target: string);
-    { Target: the file the user gets (removed if the job fails or is canceled);
-      TempDir: removed with its files at the end, '' if none }
-    procedure Start(const Target, TempDir: string);
+    procedure AddStep(const Args: TStringArray; Seconds: Double; const Target: string;
+      const WorkDir: string = ''; Group: Integer = 0; const Title: string = '');
+    { Target: the file the user gets (removed if the job fails or is canceled; '' for a batch);
+      TempDir: removed with its files at the end, '' if none;
+      KeepGoing: a failed file is written to Failures and the next one is taken (a batch) }
+    procedure Start(const Target, TempDir: string; KeepGoing: Boolean = False);
     procedure Poll;
     procedure Cancel;
     function Fraction: Double;
     function SecondsLeft: Double;   { -1 if not known yet }
     function Speed: string;
     function StepCount: Integer;
+    function CurrentTitle: string;
     property CurrentStep: Integer read FCurrent;
+    property Failures: TStringList read FFailures;
     property State: TExportState read FState;
     property ErrorText: string read FErrorText;
     property Target: string read FTarget;
@@ -88,6 +98,25 @@ function PiecesCompatible(Pieces: TPieceList; out Difference: string): Boolean;
   fast join (made by this function) }
 procedure BuildJoinJob(Pieces: TPieceList; const Target: string; const Settings: TExportSettings;
   Job: TBatchJob; out TempDir: string);
+
+{ the video bit rate (kbit/s) that fits Seconds of video with sound into TargetMB megabytes
+  (1 MB = 1024 * 1024 bytes; 5 % kept for the container and the error of the rate control, 10 % for
+  a video under a minute: on short videos x264 misses the rate more) }
+function TargetVideoBitrate(TargetMB: Integer; Seconds: Double; HasAudio: Boolean): Integer;
+{ the steps of one encode: Args are made for the CRF; with Settings.TargetMB > 0 they become two
+  passes with a bit rate (the log of the passes in WorkDir) }
+procedure AddEncodeSteps(Job: TBatchJob; const Args: TStringArray; Seconds: Double;
+  const Target: string; const Settings: TExportSettings; HasAudio: Boolean; const WorkDir: string;
+  Group: Integer = 0; const Title: string = '');
+{ one piece of one file (the Export button) }
+procedure BuildExportJob(const Media: TMediaInfo; const Target: string; StartSeconds, LengthSeconds: Double;
+  const Settings: TExportSettings; Job: TBatchJob; out TempDir: string);
+{ the video files of a folder (not of its subfolders), sorted by name }
+procedure FindVideoFiles(const Folder: string; Files: TStrings);
+{ every file whole, re-encoded with Settings, into OutFolder as <name>.mp4 }
+procedure BuildBatchJob(Sources: array of TMediaInfo; const OutFolder: string;
+  const Settings: TExportSettings; Job: TBatchJob; out TempDir: string);
+function NewTempDir: string;
 
 implementation
 
@@ -293,6 +322,7 @@ constructor TBatchJob.Create;
 begin
   inherited Create;
   FJob := TExportJob.Create;
+  FFailures := TStringList.Create;
   FState := esIdle;
 end;
 
@@ -300,7 +330,15 @@ destructor TBatchJob.Destroy;
 begin
   Cancel;
   FJob.Free;
+  FFailures.Free;
   inherited Destroy;
+end;
+
+function TBatchJob.CurrentTitle: string;
+begin
+  Result := '';
+  if (FCurrent >= 0) and (FCurrent < Length(FSteps)) then
+    Result := FSteps[FCurrent].Title;
 end;
 
 procedure TBatchJob.Clear;
@@ -309,24 +347,38 @@ begin
   FTotal := 0;
 end;
 
-procedure TBatchJob.AddStep(const Args: TStringArray; Seconds: Double; const Target: string);
+procedure TBatchJob.AddStep(const Args: TStringArray; Seconds: Double; const Target: string;
+  const WorkDir: string; Group: Integer; const Title: string);
 begin
   SetLength(FSteps, Length(FSteps) + 1);
   FSteps[High(FSteps)].Args := Args;
   FSteps[High(FSteps)].Seconds := Seconds;
   FSteps[High(FSteps)].Target := Target;
+  FSteps[High(FSteps)].WorkDir := WorkDir;
+  FSteps[High(FSteps)].Group := Group;
+  FSteps[High(FSteps)].Title := Title;
   FTotal := FTotal + Seconds;
 end;
 
 procedure TBatchJob.StartStep;
 begin
+  FJob.WorkDir := FSteps[FCurrent].WorkDir;
   FJob.Start(FSteps[FCurrent].Args, FSteps[FCurrent].Seconds, FSteps[FCurrent].Target);
 end;
 
-procedure TBatchJob.Start(const Target, TempDir: string);
+procedure TBatchJob.Finish;
+begin
+  FState := esDone;
+  FCurrent := High(FSteps);
+  RemoveTemp;
+end;
+
+procedure TBatchJob.Start(const Target, TempDir: string; KeepGoing: Boolean);
 begin
   FTarget := Target;
   FTempDir := TempDir;
+  FKeepGoing := KeepGoing;
+  FFailures.Clear;
   FErrorText := '';
   FCurrent := 0;
   FDoneBefore := 0;
@@ -360,6 +412,8 @@ begin
 end;
 
 procedure TBatchJob.Poll;
+var
+  FailedGroup: Integer;
 begin
   if FState <> esRunning then
     Exit;
@@ -372,18 +426,33 @@ begin
         if FCurrent < Length(FSteps) then
           StartStep
         else
-        begin
-          FState := esDone;
-          FCurrent := High(FSteps);
-          RemoveTemp;
-        end;
+          Finish;
       end;
     esFailed:
       begin
-        FState := esFailed;
         FErrorText := FJob.ErrorText;
+        { the unfinished file of this step }
+        if (FSteps[FCurrent].Target <> '') and FileExists(FSteps[FCurrent].Target) then
+          DeleteFile(FSteps[FCurrent].Target);
+        if FKeepGoing then
+        begin
+          { the file is left out (with its second pass), the next one is taken }
+          FFailures.Add(FSteps[FCurrent].Title + ': ' + Trim(Copy(FErrorText, 1, 300)));
+          FailedGroup := FSteps[FCurrent].Group;
+          while (FCurrent < Length(FSteps)) and (FSteps[FCurrent].Group = FailedGroup) do
+          begin
+            FDoneBefore := FDoneBefore + FSteps[FCurrent].Seconds;
+            Inc(FCurrent);
+          end;
+          if FCurrent < Length(FSteps) then
+            StartStep
+          else
+            Finish;
+          Exit;
+        end;
+        FState := esFailed;
         RemoveTemp;
-        if FileExists(FTarget) then
+        if (FTarget <> '') and FileExists(FTarget) then
           DeleteFile(FTarget);
       end;
   end;
@@ -397,7 +466,7 @@ begin
   FState := esCanceled;
   RemoveTemp;
   { an unfinished file is not a video: removed }
-  if FileExists(FTarget) then
+  if (FTarget <> '') and FileExists(FTarget) then
     DeleteFile(FTarget);
 end;
 
@@ -519,7 +588,7 @@ end;
 
 { exact: one ffmpeg, every piece an input (-ss and -t before -i), the concat filter }
 procedure BuildExactJoin(Pieces: TPieceList; const Target: string; const Settings: TExportSettings;
-  Job: TBatchJob);
+  Job: TBatchJob; const WorkDir: string);
 var
   Index, OutWidth, OutHeight: Integer;
   AnyAudio: Boolean;
@@ -617,7 +686,7 @@ begin
     end;
     AddFastStart(Args, Target);
     Args.Add(Target);
-    Job.AddStep(Args.ToStringArray, Pieces.TotalLength, Target);
+    AddEncodeSteps(Job, Args.ToStringArray, Pieces.TotalLength, Target, Settings, AnyAudio, WorkDir);
   finally
     Args.Free;
   end;
@@ -636,7 +705,170 @@ begin
     BuildFastJoin(Pieces, Target, Settings, Job, TempDir);
   end
   else
-    BuildExactJoin(Pieces, Target, Settings, Job);
+  begin
+    if Settings.TargetMB > 0 then
+      TempDir := NewTempDir;
+    BuildExactJoin(Pieces, Target, Settings, Job, TempDir);
+  end;
+end;
+
+{ fitting into a size, the export of a piece, the batch }
+
+function TargetVideoBitrate(TargetMB: Integer; Seconds: Double; HasAudio: Boolean): Integer;
+var
+  TotalKbit: Double;
+begin
+  if Seconds < 0.1 then
+    Seconds := 0.1;
+  if Seconds >= 60 then
+    TotalKbit := TargetMB * 1024.0 * 1024.0 * 8 / 1000 * 0.95
+  else
+    TotalKbit := TargetMB * 1024.0 * 1024.0 * 8 / 1000 * 0.90;
+  Result := Trunc(TotalKbit / Seconds);
+  if HasAudio then
+    Dec(Result, 128);
+end;
+
+const
+  PassLog = 'walkercut26pass';   { relative: in the WorkDir, a plain name whatever the path }
+
+function TwoPassArgs(const Args: TStringArray; Bitrate, Pass: Integer): TStringArray;
+var
+  Output: TStringList;
+  Index, Last: Integer;
+begin
+  Output := TStringList.Create;
+  try
+    Last := High(Args);   { the target }
+    Index := 0;
+    while Index < Last do
+    begin
+      if Args[Index] = '-crf' then
+      begin
+        Output.Add('-b:v');
+        Output.Add(IntToStr(Bitrate) + 'k');
+        Inc(Index, 2);
+        Continue;
+      end;
+      if (Pass = 1) and (Args[Index] = '-movflags') then
+      begin
+        Inc(Index, 2);
+        Continue;
+      end;
+      Output.Add(Args[Index]);
+      Inc(Index);
+    end;
+    Output.Add('-pass');
+    Output.Add(IntToStr(Pass));
+    Output.Add('-passlogfile');
+    Output.Add(PassLog);
+    if Pass = 1 then
+    begin
+      { the first pass only measures: nothing is written }
+      Output.Add('-f');
+      Output.Add('null');
+      Output.Add('-');
+    end
+    else
+      Output.Add(Args[Last]);
+    Result := Output.ToStringArray;
+  finally
+    Output.Free;
+  end;
+end;
+
+procedure AddEncodeSteps(Job: TBatchJob; const Args: TStringArray; Seconds: Double;
+  const Target: string; const Settings: TExportSettings; HasAudio: Boolean; const WorkDir: string;
+  Group: Integer; const Title: string);
+var
+  Bitrate: Integer;
+begin
+  if (Settings.Mode = emFast) or (Settings.TargetMB <= 0) then
+  begin
+    Job.AddStep(Args, Seconds, Target, WorkDir, Group, Title);
+    Exit;
+  end;
+  Bitrate := TargetVideoBitrate(Settings.TargetMB, Seconds, HasAudio);
+  if Bitrate < 32 then
+    Bitrate := 32;
+  { the first pass is faster (x264 makes it simpler): a smaller weight }
+  Job.AddStep(TwoPassArgs(Args, Bitrate, 1), Seconds * 0.6, '', WorkDir, Group, Title);
+  Job.AddStep(TwoPassArgs(Args, Bitrate, 2), Seconds, Target, WorkDir, Group, Title);
+end;
+
+procedure BuildExportJob(const Media: TMediaInfo; const Target: string; StartSeconds, LengthSeconds: Double;
+  const Settings: TExportSettings; Job: TBatchJob; out TempDir: string);
+begin
+  Job.Clear;
+  TempDir := '';
+  if (Settings.Mode = emAccurate) and (Settings.TargetMB > 0) then
+    TempDir := NewTempDir;
+  AddEncodeSteps(Job, BuildExportArgs(Media.FileName, Target, StartSeconds, LengthSeconds, Settings, Media),
+    LengthSeconds, Target, Settings, Media.HasAudio, TempDir);
+end;
+
+const
+  VideoExtensions = ';.mp4;.mkv;.avi;.mov;.wmv;.webm;.flv;.m4v;.mpg;.mpeg;.ts;.mts;.m2ts;.3gp;.vob;.ogv;';
+
+procedure FindVideoFiles(const Folder: string; Files: TStrings);
+var
+  Found: TSearchRec;
+  Names: TStringList;
+begin
+  Names := TStringList.Create;
+  try
+    if FindFirst(IncludeTrailingPathDelimiter(Folder) + '*', faAnyFile, Found) = 0 then
+    try
+      repeat
+        if ((Found.Attr and faDirectory) = 0) and
+          (Pos(';' + LowerCase(ExtractFileExt(Found.Name)) + ';', VideoExtensions) > 0) then
+          Names.Add(IncludeTrailingPathDelimiter(Folder) + Found.Name);
+      until FindNext(Found) <> 0;
+    finally
+      FindClose(Found);
+    end;
+    Names.Sort;
+    Files.AddStrings(Names);
+  finally
+    Names.Free;
+  end;
+end;
+
+procedure BuildBatchJob(Sources: array of TMediaInfo; const OutFolder: string;
+  const Settings: TExportSettings; Job: TBatchJob; out TempDir: string);
+var
+  Index, Number: Integer;
+  Base, Target: string;
+  Planned: TStringList;
+  Accurate: TExportSettings;
+begin
+  Job.Clear;
+  Accurate := Settings;
+  Accurate.Mode := emAccurate;
+  TempDir := '';
+  if Accurate.TargetMB > 0 then
+    TempDir := NewTempDir;
+  Planned := TStringList.Create;
+  try
+    for Index := 0 to High(Sources) do
+    begin
+      Base := IncludeTrailingPathDelimiter(OutFolder) + ChangeFileExt(ExtractFileName(Sources[Index].FileName), '');
+      Target := Base + '.mp4';
+      Number := 2;
+      { a.mp4 and a.mkv would both give a.mp4; files already there are kept }
+      while FileExists(Target) or (Planned.IndexOf(Target) >= 0) do
+      begin
+        Target := Base + '_' + IntToStr(Number) + '.mp4';
+        Inc(Number);
+      end;
+      Planned.Add(Target);
+      AddEncodeSteps(Job, BuildExportArgs(Sources[Index].FileName, Target, 0, Sources[Index].Duration,
+        Accurate, Sources[Index]), Sources[Index].Duration, Target, Accurate, Sources[Index].HasAudio,
+        TempDir, Index, ExtractFileName(Sources[Index].FileName));
+    end;
+  finally
+    Planned.Free;
+  end;
 end;
 
 initialization

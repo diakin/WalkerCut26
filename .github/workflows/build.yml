@@ -37,7 +37,8 @@ jobs:
             if timeout 300 sudo apt-get update -q -o Acquire::Retries=3 -o Acquire::http::Timeout=30 \
               && timeout 900 sudo apt-get install -y -q -o Acquire::Retries=3 -o Acquire::http::Timeout=30 \
                    gcc-mingw-w64-x86-64 binutils-mingw-w64-x86-64 nasm pkg-config zip \
-                   fpc-3.2.2 fpc-source-3.2.2 fp-units-win-rtl-3.2.2 lazarus-src-3.0; then
+                   fpc-3.2.2 fpc-source-3.2.2 fp-units-win-rtl-3.2.2 lazarus-src-3.0 \
+                   fp-units-gtk2-3.2.2 fp-units-multimedia-3.2.2 libgtk2.0-dev; then
               break
             fi
             echo "apt: attempt $attempt failed"
@@ -73,6 +74,9 @@ jobs:
       - name: WalkerCut26.exe
         run: src/build.sh win64
 
+      - name: walkercut26 for Linux (GTK2)
+        run: src/build.sh linux64
+
       - name: Windows 7 check
         run: |
           tools/check_win7.sh dist/ffmpeg/ffmpeg.exe dist/ffmpeg/ffprobe.exe dist/win64/WalkerCut26.exe
@@ -91,8 +95,13 @@ jobs:
           cp dist/win64/WalkerCut26.exe dist/ffmpeg/* bat/*.bat README.md LICENSE $package/
           cp -r dist/vlc $package/vlc
           (cd release && zip -q -r -9 WalkerCut26-win64.zip WalkerCut26)
+          linux=release/linux/WalkerCut26
+          mkdir -p $linux
+          cp dist/linux64/walkercut26 README.md LICENSE $linux/
+          tar -czf release/WalkerCut26-linux64.tar.gz -C release/linux WalkerCut26
           git log -1 --format='%s%n%n%b' | grep -v -e '^Co-Authored-By:' -e '^Claude-Session:' > notes.txt
           printf '\nСборка %s (%s).\n' "$number" "$(git log -1 --format=%cd --date=format:%d.%m.%Y)" >> notes.txt
           printf 'WalkerCut26-win64.zip — WalkerCut26.exe (окно редактора), ffmpeg.exe и ffprobe.exe для Windows 7 и новее (64 бита), папка vlc (VLC для проигрывания) и bat-файлы для уменьшения видео; распаковать в любую папку и запустить WalkerCut26.exe; подробно — README.md.\n' >> notes.txt
-          gh release create "build-$number" release/WalkerCut26-win64.zip \
+          printf 'WalkerCut26-linux64.tar.gz — walkercut26 для Linux 64 бита (GTK2, собран на Ubuntu 24.04); ffmpeg и VLC берутся из системы: sudo apt install ffmpeg libvlc5 vlc-plugin-base libgtk2.0-0.\n' >> notes.txt
+          gh release create "build-$number" release/WalkerCut26-win64.zip release/WalkerCut26-linux64.tar.gz \
             --target "$GITHUB_SHA" --title "WalkerCut26 $number" --notes-file notes.txt --latest

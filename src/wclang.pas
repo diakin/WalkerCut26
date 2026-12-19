@@ -24,7 +24,10 @@ type
     txtOpenList, txtSaveList, txtJoin, txtColFile, txtColLength, txtTotal, txtListFiles,
     txtListMissing, txtListFailed, txtNoPieces, txtIncompatible, txtJoined, txtJoinTitle,
     txtSelectPiece, txtStep, txtClearAsk, txtJoinDone, txtKeysHelpList, txtNoSound,
-    txtPlay, txtPause, txtPlayPiece, txtNoVlc, txtPlayFailed
+    txtPlay, txtPause, txtPlayPiece, txtNoVlc, txtPlayFailed,
+    txtTargetSize, txtTargetNote, txtTargetLow, txtTargetBad, txtBatch, txtBatchHint, txtBatchTitle,
+    txtBatchNone, txtBatchAsk, txtBatchDone, txtBatchFailed, txtBatchUnreadable, txtSettingsCrf,
+    txtSettingsSize, txtBatchFile
   );
 
 var
@@ -121,7 +124,24 @@ const
     ('Играть кусок', 'Play piece'),
     ('Не найден VLC: проигрывание недоступно (нужна папка vlc с libvlc.dll рядом с WalkerCut26.exe).%s%s',
      'VLC not found: no playback (the folder vlc with libvlc.dll must be next to WalkerCut26.exe).%s%s'),
-    ('VLC не смог проиграть файл: %s', 'VLC cannot play the file: %s')
+    ('VLC не смог проиграть файл: %s', 'VLC cannot play the file: %s'),
+    ('Уложить в размер, МБ:', 'Fit into size, MB:'),
+    ('видео %d кбит/с, два прохода', 'video %d kbit/s, two passes'),
+    ('На %s видео в %d МБ остаётся %d кбит/с — качество будет низким. Продолжить?',
+     'For %s of video %d MB leave %d kbit/s: the quality will be low. Go on?'),
+    ('Укажите размер в мегабайтах: целое число больше нуля.', 'Give the size in megabytes: a whole number above zero.'),
+    ('Пакет…', 'Batch…'),
+    ('Перекодировать все видео одной папки с настройками справа', 'Re-encode all the videos of a folder with the settings on the right'),
+    ('Папка с видео для пакетной обработки', 'The folder of videos for the batch'),
+    ('В папке нет видеофайлов, которые можно прочитать: %s', 'No readable video files in the folder: %s'),
+    ('Перекодировать %d файлов из папки%s%s%sНастройки: %s.%sРезультаты будут в папке%s%s%sИсходные файлы не меняются.',
+     'Re-encode %d files of the folder%s%s%sSettings: %s.%sThe results go into the folder%s%s%sThe source files are not changed.'),
+    ('Готово: %d из %d файлов в %s', 'Done: %d of %d files in %s'),
+    ('Не удалось обработать:%s', 'Could not be processed:%s'),
+    ('Не читаются и пропущены:%s', 'Unreadable and left out:%s'),
+    ('высота %s, качество CRF %d, скорость %s', 'height %s, quality CRF %d, speed %s'),
+    ('высота %s, %d МБ на файл (два прохода), скорость %s', 'height %s, %d MB a file (two passes), speed %s'),
+    ('файл %s', 'file %s')
   );
 
 function Tr(Name: TTextName): string;
