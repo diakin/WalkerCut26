@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<!-- WalkerCut26: project for the Lazarus IDE (the release is built by src/build.sh without it) -->
+<!-- WalkerCut26: project for the Lazarus IDE and unIDE (the release is built by src/build.sh without it).
+     The exe name has no macros: unIDE reads it as written. -->
 <CONFIG>
   <ProjectOptions>
     <Version Value="12"/>
@@ -51,7 +52,7 @@
   <CompilerOptions>
     <Version Value="11"/>
     <Target>
-      <Filename Value="../dist/$(TargetOS)/walkercut26"/>
+      <Filename Value="../dist/win64/WalkerCut26"/>
     </Target>
     <SearchPaths>
       <IncludeFiles Value="$(ProjOutDir)"/>
