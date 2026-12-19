@@ -12,7 +12,7 @@ uses
   {$IFDEF UNIX}
   cthreads,
   {$ENDIF}
-  Interfaces, Forms, wclang, wcffmpeg, wcjoin, wcmain;
+  Interfaces, Forms, wclang, wcffmpeg, wcjoin, wcplayer, wcmain;
 
 {$IFDEF WINDOWS}
 {$R walkercut26_res.res} { the icon and the manifest: walkercut26.rc, compiled by build.sh (windres) }

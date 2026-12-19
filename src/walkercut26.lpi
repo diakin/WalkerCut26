@@ -48,6 +48,10 @@
         <IsPartOfProject Value="True"/>
       </Unit>
       <Unit>
+        <Filename Value="wcplayer.pas"/>
+        <IsPartOfProject Value="True"/>
+      </Unit>
+      <Unit>
         <Filename Value="wcmain.pas"/>
         <IsPartOfProject Value="True"/>
       </Unit>

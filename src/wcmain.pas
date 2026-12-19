@@ -12,7 +12,7 @@ interface
 
 uses
   Classes, SysUtils, Forms, Controls, StdCtrls, ExtCtrls, ComCtrls, Dialogs, Graphics, LCLType,
-  IniFiles, LazFileUtils, wclang, wcffmpeg, wcjoin;
+  IniFiles, LazFileUtils, Math, wclang, wcffmpeg, wcjoin, wcplayer;
 
 type
   TMainWindow = class(TForm)
@@ -63,6 +63,15 @@ type
     ListSaveDialog, JoinDialog: TSaveDialog;
     Pieces: TPieceList;
     JoinRunning: Boolean;
+    { playback (libVLC) }
+    VideoView: TPanel;
+    PlayButton, PlayPieceButton: TButton;
+    Player: TVideoPlayer;
+    PlayMode: (pmNone, pmPlaying);
+    PlayUntil: Double;            { the end of the piece being played, -1: to the end }
+    PlayStart: Double;            { where the playback started }
+    VlcTime: Double;              { the last time VLC gave (-1: none yet) }
+    VlcTick: QWord;               { when it changed }
     { work }
     PreviewTimer, PollTimer: TTimer;
     OpenDialog: TOpenDialog;
@@ -124,6 +133,17 @@ type
     procedure SaveListClick(Sender: TObject);
     procedure JoinClick(Sender: TObject);
     procedure PieceSelect(Sender: TObject; Item: TListItem; Selected: Boolean);
+    procedure StartPlayback(FromSeconds, UntilSeconds: Double);
+    procedure StopPlayback;
+    procedure TogglePlay;
+    procedure ShowPlayTime(Seconds: Double);
+    procedure RefreshPlayTime;
+    function PlayTime: Double;
+    procedure UpdatePlayButton;
+    procedure CheckPlayback;
+    procedure PlayClick(Sender: TObject);
+    procedure PlayPieceClick(Sender: TObject);
+    procedure WindowKeyUp(Sender: TObject; var Key: Word; Shift: TShiftState);
   public
     constructor Create(TheOwner: TComponent); override;
     destructor Destroy; override;
@@ -150,7 +170,10 @@ begin
   Job := TBatchJob.Create;
   Pieces := TPieceList.Create;
   Media := Default(TMediaInfo);
+  PlayMode := pmNone;
+  PlayUntil := -1;
   BuildWindow;
+  Player := TVideoPlayer.Create(VideoView);
   LoadSettings;
   ApplyLanguage;
   SelectSavedHeight;
@@ -160,6 +183,7 @@ end;
 
 destructor TMainWindow.Destroy;
 begin
+  Player.Free;
   Job.Free;
   Pieces.Free;
   Grabber.Free;
@@ -200,6 +224,7 @@ begin
   KeyPreview := True;
   AllowDropFiles := True;
   OnKeyDown := @WindowKeyDown;
+  OnKeyUp := @WindowKeyUp;
   OnDropFiles := @WindowDropFiles;
   OnCloseQuery := @WindowCloseQuery;
   OnShow := @WindowShow;
@@ -369,15 +394,18 @@ begin
   TimeRow.ChildSizing.TopBottomSpacing := 4;
   TimeRow.ChildSizing.HorizontalSpacing := 6;
   TimeRow.ChildSizing.Layout := cclLeftToRightThenTopToBottom;
-  TimeRow.ChildSizing.ControlsPerLine := 7;
+  TimeRow.ChildSizing.ControlsPerLine := 9;
+  PlayButton := AddButton(TimeRow, 112, @PlayClick);
+  PlayButton.Font.Style := [fsBold];
+  PlayPieceButton := AddButton(TimeRow, 100, @PlayPieceClick);
   TimeLabel := TLabel.Create(Self);
   TimeLabel.Parent := TimeRow;
   TimeLabel.Font.Style := [fsBold];
   TimeLabel.Layout := tlCenter;
-  TimeLabel.Constraints.MinWidth := 230;
+  TimeLabel.Constraints.MinWidth := 200;
   for Index := 0 to High(StepButtons) do
   begin
-    StepButtons[Index] := AddButton(TimeRow, 64, @StepClick);
+    StepButtons[Index] := AddButton(TimeRow, 50, @StepClick);
     StepButtons[Index].Tag := Index;
     StepButtons[Index].Caption := StepCaptions[Index];
     StepButtons[Index].TabStop := False;
@@ -435,6 +463,15 @@ begin
   PreviewImage.Center := True;
   PreviewImage.Proportional := True;
   PreviewImage.Stretch := True;
+  { the window VLC draws into while playing; the still frame (PreviewImage) otherwise }
+  VideoView := TPanel.Create(Self);
+  VideoView.Parent := PreviewPanel;
+  VideoView.Align := alClient;
+  VideoView.BevelOuter := bvNone;
+  VideoView.Color := clBlack;
+  VideoView.Visible := False;
+  { the window of VLC inside takes no clicks or focus: the keys stay with the program }
+  VideoView.Enabled := False;
 
   PreviewTimer := TTimer.Create(Self);
   PreviewTimer.Enabled := False;
@@ -488,6 +525,8 @@ begin
   SetStartButton.Caption := Tr(txtSetStart);
   SetEndButton.Caption := Tr(txtSetEnd);
   WholeButton.Caption := Tr(txtWholeFile);
+  UpdatePlayButton;
+  PlayPieceButton.Caption := Tr(txtPlayPiece);
   KeysLabel.Caption := Tr(txtKeysHelp);
   AddPieceButton.Caption := Tr(txtAddPiece);
   ReplacePieceButton.Caption := Tr(txtReplacePiece);
@@ -975,6 +1014,8 @@ var
 begin
   if Job.State = esRunning then
     Exit;
+  if PlayMode <> pmNone then
+    StopPlayback;
   Screen.Cursor := crHourGlass;
   try
     Info := ProbeMedia(FileName);
@@ -1082,6 +1123,24 @@ begin
     Seconds := 0;
   if Seconds > Media.Duration then
     Seconds := Media.Duration;
+  { while playing: VLC jumps there and plays on }
+  if PlayMode = pmPlaying then
+  begin
+    Player.Seek(Seconds);
+    PlayUntil := -1;
+    PlayStart := Seconds;
+    VlcTime := -1;
+    VlcTick := GetTickCount64;
+    CurrentTime := Seconds;
+    if MoveSlider then
+    begin
+      FUpdating := True;
+      PositionBar.Position := Round(Seconds * 1000);
+      FUpdating := False;
+    end;
+    UpdateTimeLabel;
+    Exit;
+  end;
   CurrentTime := Seconds;
   if MoveSlider then
   begin
@@ -1278,6 +1337,12 @@ var
   Index: Integer;
 begin
   Index := (Sender as TButton).Tag;
+  { a frame step stops the playback: the frames come from ffmpeg }
+  if (Index in [2, 3]) and (PlayMode <> pmNone) then
+  begin
+    RefreshPlayTime;
+    StopPlayback;
+  end;
   case Index of
     2: SetCurrentTime(CurrentTime - FrameStep);
     3: SetCurrentTime(CurrentTime + FrameStep);
@@ -1288,12 +1353,14 @@ end;
 
 procedure TMainWindow.SetStartClick(Sender: TObject);
 begin
+  RefreshPlayTime;
   StartEdit.Text := FormatTime(CurrentTime);
   UpdateLength;
 end;
 
 procedure TMainWindow.SetEndClick(Sender: TObject);
 begin
+  RefreshPlayTime;
   EndEdit.Text := FormatTime(CurrentTime);
   UpdateLength;
 end;
@@ -1332,8 +1399,8 @@ begin
     Exit;
   { at the very end there is no frame to decode: show the last one }
   FrameTime := CurrentTime;
-  if FrameTime > Media.Duration - FrameStep then
-    FrameTime := Media.Duration - FrameStep;
+  if FrameTime > Media.Duration - FrameStep * 1.5 then
+    FrameTime := Media.Duration - FrameStep * 1.5;   { the last frame starts a frame before the end }
   if FrameTime < 0 then
     FrameTime := 0;
   Grabber.Request(Media.FileName, FrameTime, PreviewHeight);
@@ -1345,6 +1412,7 @@ var
   TimeLeft: Double;
   StatusText: string;
 begin
+  CheckPlayback;
   if Grabber.Poll(PreviewImage.Picture, Failed) then
     PreviewImage.Invalidate
   else if Failed then
@@ -1399,11 +1467,22 @@ begin
     begin
       DeletePieceClick(nil);
       Key := 0;
+    end
+    else if (Key = VK_SPACE) and Media.Valid then
+    begin
+      TogglePlay;
+      Key := 0;
     end;
     Exit;
   end;
   if not Media.Valid then
     Exit;
+  if Key = VK_SPACE then
+  begin
+    TogglePlay;
+    Key := 0;
+    Exit;
+  end;
   if Key = VK_A then
   begin
     AddPieceClick(nil);
@@ -1414,7 +1493,14 @@ begin
     VK_LEFT, VK_RIGHT:
       begin
         if ssCtrl in Shift then
-          Step := FrameStep
+        begin
+          Step := FrameStep;
+          if PlayMode <> pmNone then
+          begin
+            RefreshPlayTime;
+            StopPlayback;
+          end;
+        end
         else if ssShift in Shift then
           Step := 10
         else
@@ -1462,7 +1548,183 @@ begin
       Job.Cancel;
   end;
   if CanClose then
+  begin
+    if PlayMode <> pmNone then
+      StopPlayback;
     SaveSettings;
+  end;
+end;
+
+{ playback }
+
+procedure TMainWindow.UpdatePlayButton;
+begin
+  if PlayMode = pmPlaying then
+    PlayButton.Caption := Tr(txtPause)
+  else
+    PlayButton.Caption := Tr(txtPlay);
+end;
+
+procedure TMainWindow.ShowPlayTime(Seconds: Double);
+begin
+  if Seconds > Media.Duration then
+    Seconds := Media.Duration;
+  CurrentTime := Seconds;
+  FUpdating := True;
+  PositionBar.Position := Round(Seconds * 1000);
+  FUpdating := False;
+  UpdateTimeLabel;
+end;
+
+{ The time of the frame VLC shows. VLC 3 updates its time in steps of up to about a third of a
+  second, so between the steps the time is counted on from the last step by the clock. }
+function TMainWindow.PlayTime: Double;
+var
+  Seconds: Double;
+  NowTick: QWord;
+begin
+  NowTick := GetTickCount64;
+  Seconds := Player.Position;
+  { before the start, or before a jump is made, VLC gives an old time }
+  if (Seconds >= 0) and ((VlcTime >= 0) or (Abs(Seconds - PlayStart) < 1)) and
+    (Abs(Seconds - VlcTime) > 0.0005) then
+  begin
+    VlcTime := Seconds;
+    VlcTick := NowTick;
+  end;
+  if VlcTime < 0 then
+    Exit(PlayStart);
+  Result := VlcTime + Min(NowTick - VlcTick, 500) / 1000;
+end;
+
+procedure TMainWindow.RefreshPlayTime;
+begin
+  if PlayMode = pmPlaying then
+    ShowPlayTime(PlayTime);
+end;
+
+procedure TMainWindow.StartPlayback(FromSeconds, UntilSeconds: Double);
+var
+  Problem: string;
+begin
+  if not Media.Valid then
+    Exit;
+  if not Player.Available then
+  begin
+    Problem := Player.ErrorText;
+    if Problem <> '' then
+      Problem := LineEnding + LineEnding + Problem;
+    MessageDlg(Format(Tr(txtNoVlc), ['', Problem]), mtWarning, [mbOK], 0);
+    Exit;
+  end;
+  if PlayMode <> pmNone then
+    StopPlayback;
+  if FromSeconds >= Media.Duration - 0.05 then
+    FromSeconds := 0;
+  PreviewTimer.Enabled := False;
+  VideoView.Visible := True;
+  VideoView.BringToFront;
+  VideoView.HandleNeeded;
+  Application.ProcessMessages;
+  if not Player.PlayFrom(Media.FileName, FromSeconds) then
+  begin
+    VideoView.Visible := False;
+    MessageDlg(Format(Tr(txtPlayFailed), [Media.FileName]), mtError, [mbOK], 0);
+    Exit;
+  end;
+  PlayMode := pmPlaying;
+  PlayUntil := UntilSeconds;
+  PlayStart := FromSeconds;
+  VlcTime := -1;
+  VlcTick := GetTickCount64;
+  ShowPlayTime(FromSeconds);
+  UpdatePlayButton;
+end;
+
+procedure TMainWindow.StopPlayback;
+begin
+  Player.Stop;
+  VideoView.Visible := False;
+  PlayMode := pmNone;
+  PlayUntil := -1;
+  UpdatePlayButton;
+end;
+
+{ The pause stops VLC and shows the frame of ffmpeg at that time: what is seen is the frame the
+  marks I and O take. Play starts VLC again from there. }
+procedure TMainWindow.TogglePlay;
+var
+  Seconds: Double;
+begin
+  if PlayMode = pmPlaying then
+  begin
+    Seconds := PlayTime;
+    StopPlayback;
+    SetCurrentTime(Seconds);
+  end
+  else
+    StartPlayback(CurrentTime, -1);
+  UpdatePlayButton;
+end;
+
+{ from the timer: the time of VLC to the slider, the end of the piece or of the file }
+procedure TMainWindow.CheckPlayback;
+var
+  PlayState: TPlayerState;
+  Seconds: Double;
+begin
+  if PlayMode = pmNone then
+    Exit;
+  PlayState := Player.State;
+  if PlayState in [psEnded, psError] then
+  begin
+    StopPlayback;
+    if PlayState = psError then
+      StatusLabel.Caption := Format(Tr(txtPlayFailed), [Media.FileName]);
+    SetCurrentTime(Media.Duration);
+    Exit;
+  end;
+  Seconds := PlayTime;
+  if (PlayUntil >= 0) and (Seconds >= PlayUntil) then
+  begin
+    { the piece is played: the still frame of its end }
+    Seconds := PlayUntil;
+    StopPlayback;
+    SetCurrentTime(Seconds);
+    Exit;
+  end;
+  ShowPlayTime(Seconds);
+end;
+
+procedure TMainWindow.PlayClick(Sender: TObject);
+begin
+  TogglePlay;
+end;
+
+procedure TMainWindow.PlayPieceClick(Sender: TObject);
+var
+  StartSec, EndSec: Double;
+begin
+  if not Media.Valid then
+    Exit;
+  if not ParseTime(StartEdit.Text, StartSec) or not ParseTime(EndEdit.Text, EndSec) then
+  begin
+    MessageDlg(Tr(txtBadTime), mtWarning, [mbOK], 0);
+    Exit;
+  end;
+  if EndSec <= StartSec then
+  begin
+    MessageDlg(Tr(txtBadRange), mtWarning, [mbOK], 0);
+    Exit;
+  end;
+  StartPlayback(StartSec, EndSec);
+end;
+
+{ Space was handled in KeyDown; on key up it must not press a focused button }
+procedure TMainWindow.WindowKeyUp(Sender: TObject; var Key: Word; Shift: TShiftState);
+begin
+  if (Key = VK_SPACE) and not ((ActiveControl is TEdit) or (ActiveControl is TMemo)) then
+    Key := 0;
 end;
 
 end.

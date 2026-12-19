@@ -58,11 +58,26 @@ jobs:
         if: steps.ffmpeg_cache.outputs.cache-hit != 'true'
         run: tools/build_ffmpeg.sh /tmp/ffmpeg_build
 
+      # VLC for playback: fixed version and checksum in tools/get_vlc.sh
+      - name: VLC from the cache
+        id: vlc_cache
+        uses: actions/cache@v4
+        with:
+          path: dist/vlc
+          key: vlc-win64-${{ hashFiles('tools/get_vlc.sh') }}
+
+      - name: VLC (a part of the official build)
+        if: steps.vlc_cache.outputs.cache-hit != 'true'
+        run: tools/get_vlc.sh /tmp/vlc_build
+
       - name: WalkerCut26.exe
         run: src/build.sh win64
 
       - name: Windows 7 check
-        run: tools/check_win7.sh dist/ffmpeg/ffmpeg.exe dist/ffmpeg/ffprobe.exe dist/win64/WalkerCut26.exe
+        run: |
+          tools/check_win7.sh dist/ffmpeg/ffmpeg.exe dist/ffmpeg/ffprobe.exe dist/win64/WalkerCut26.exe
+          tools/check_win7.sh dist/vlc/libvlc.dll dist/vlc/libvlccore.dll $(find dist/vlc/plugins -name '*.dll') > /tmp/vlc_check.txt || { cat /tmp/vlc_check.txt; exit 1; }
+          echo "VLC: $(grep -c 'imported functions checked' /tmp/vlc_check.txt) DLL checked"
 
       - name: Release
         if: (github.event_name == 'workflow_dispatch' && inputs.release) || (github.event_name == 'push' && contains(toJSON(github.event.commits.*.message), '[release]'))
@@ -74,9 +89,10 @@ jobs:
           package=release/WalkerCut26
           mkdir -p $package
           cp dist/win64/WalkerCut26.exe dist/ffmpeg/* bat/*.bat README.md LICENSE $package/
+          cp -r dist/vlc $package/vlc
           (cd release && zip -q -r -9 WalkerCut26-win64.zip WalkerCut26)
           git log -1 --format='%s%n%n%b' | grep -v -e '^Co-Authored-By:' -e '^Claude-Session:' > notes.txt
           printf '\nСборка %s (%s).\n' "$number" "$(git log -1 --format=%cd --date=format:%d.%m.%Y)" >> notes.txt
-          printf 'WalkerCut26-win64.zip — WalkerCut26.exe (окно редактора), ffmpeg.exe и ffprobe.exe для Windows 7 и новее (64 бита) и bat-файлы для уменьшения видео; распаковать в любую папку и запустить WalkerCut26.exe; подробно — README.md.\n' >> notes.txt
+          printf 'WalkerCut26-win64.zip — WalkerCut26.exe (окно редактора), ffmpeg.exe и ffprobe.exe для Windows 7 и новее (64 бита), папка vlc (VLC для проигрывания) и bat-файлы для уменьшения видео; распаковать в любую папку и запустить WalkerCut26.exe; подробно — README.md.\n' >> notes.txt
           gh release create "build-$number" release/WalkerCut26-win64.zip \
             --target "$GITHUB_SHA" --title "WalkerCut26 $number" --notes-file notes.txt --latest

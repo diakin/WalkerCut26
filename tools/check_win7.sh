@@ -7,7 +7,8 @@
 # later that MinGW programs most often pick up (a function is searched by its exact name).
 set -e
 OBJDUMP=${OBJDUMP:-x86_64-w64-mingw32-objdump}
-ALLOWED_DLLS="KERNEL32.dll msvcrt.dll bcrypt.dll ole32.dll OLEAUT32.dll USER32.dll GDI32.dll SHELL32.dll SHLWAPI.dll WS2_32.dll AVICAP32.dll ADVAPI32.dll COMCTL32.dll COMDLG32.dll WINMM.dll VERSION.dll IMM32.dll UxTheme.dll OPENGL32.dll Secur32.dll CRYPT32.dll dwmapi.dll"
+ALLOWED_DLLS="KERNEL32.dll msvcrt.dll bcrypt.dll ole32.dll OLEAUT32.dll USER32.dll GDI32.dll SHELL32.dll SHLWAPI.dll WS2_32.dll AVICAP32.dll ADVAPI32.dll COMCTL32.dll COMDLG32.dll WINMM.dll VERSION.dll IMM32.dll UxTheme.dll OPENGL32.dll Secur32.dll CRYPT32.dll dwmapi.dll dsound.dll winscard.dll libvlccore.dll"
+# libvlccore.dll: the core of VLC, next to its plugins (dist/vlc)
 NEWER_FUNCTIONS="GetSystemTimePreciseAsFileTime CreateFile2 CopyFile2 WaitOnAddress WakeByAddressSingle WakeByAddressAll SetThreadDescription GetThreadDescription InitializeSynchronizationBarrier EnterSynchronizationBarrier PrefetchVirtualMemory GetCurrentThreadStackLimits MapViewOfFileFromApp CreateFileMappingFromApp VirtualAllocFromApp VirtualProtectFromApp GetOverlappedResultEx CompareObjectHandles DiscardVirtualMemory OfferVirtualMemory ReclaimVirtualMemory GetFileInformationByName SetDefaultDllDirectories AddDllDirectory RemoveDllDirectory GetPackageFamilyName GetCurrentPackageId CreateRemoteThreadEx GetSystemCpuSetInformation VirtualAlloc2 MapViewOfFile3"
 failed=0
 for exe in "$@"; do

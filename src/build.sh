@@ -42,7 +42,7 @@ cd "$HERE"
 case "$TARGET" in
   win64)
     : > "$WORK/dirs.txt"
-    for package in chm fcl-base fcl-extra fcl-image fcl-json fcl-process fcl-registry fcl-res fcl-xml hash paszlib pasjpeg regexpr winunits-base winunits-jedi; do
+    for package in chm libvlc fcl-base fcl-extra fcl-image fcl-json fcl-process fcl-registry fcl-res fcl-xml hash paszlib pasjpeg regexpr winunits-base winunits-jedi; do
       find "$FPCSRC/packages/$package" -type d -path "*/src*" | grep -v -E "/(unix|linux|bsd|darwin|amiga|aros|morphos|os2|emx|go32v2|msdos|netware|netwlibc|wince|beos|haiku|amicommon|android|macos|nativent|wasi|embedded|palmos|symbian|atari|freebsd|openbsd|netbsd|solaris|aix|dragonfly|qnx|jvm|java|osx|ios)(/|$)" | grep -v -E "/(examples|tests|test)(/|$)" >> "$WORK/dirs.txt"
     done
     { grep -E "/win(64)?$|/windows$" "$WORK/dirs.txt"; grep -v -E "/win(64)?$|/windows$" "$WORK/dirs.txt"; } > "$WORK/dirs2.txt"

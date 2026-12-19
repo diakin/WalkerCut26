@@ -23,7 +23,8 @@ type
     txtPieces, txtAddPiece, txtReplacePiece, txtDeletePiece, txtMoveUp, txtMoveDown, txtClearPieces,
     txtOpenList, txtSaveList, txtJoin, txtColFile, txtColLength, txtTotal, txtListFiles,
     txtListMissing, txtListFailed, txtNoPieces, txtIncompatible, txtJoined, txtJoinTitle,
-    txtSelectPiece, txtStep, txtClearAsk, txtJoinDone, txtKeysHelpList, txtNoSound
+    txtSelectPiece, txtStep, txtClearAsk, txtJoinDone, txtKeysHelpList, txtNoSound,
+    txtPlay, txtPause, txtPlayPiece, txtNoVlc, txtPlayFailed
   );
 
 var
@@ -83,8 +84,8 @@ const
     ('Файл результата совпадает с исходным', 'The output file is the source file'),
     ('Видео', 'Video'),
     ('Все файлы', 'All files'),
-    ('←→ — секунда, Shift — 10 секунд, Ctrl — кадр, I и O — начало и конец',
-     'Left and Right: a second, Shift: 10 seconds, Ctrl: a frame, I and O: start and end'),
+    ('пробел — пуск и пауза, ←→ — секунда, Shift — 10 секунд, Ctrl — кадр, I и O — начало и конец',
+     'Space: play and pause, Left and Right: a second, Shift: 10 seconds, Ctrl: a frame, I and O: start and end'),
     ('Идёт экспорт', 'Exporting'),
     ('Кадр не получен', 'No frame'),
     ('вырезка', 'cut'),
@@ -114,7 +115,13 @@ const
     ('Очистить список кусков?', 'Clear the list of pieces?'),
     ('Склеено: %s', 'Joined: %s'),
     ('A — добавить кусок в список, Delete — удалить выбранный', 'A: add the piece to the list, Delete: remove the selected one'),
-    ('без звука', 'no sound')
+    ('без звука', 'no sound'),
+    ('Пуск [пробел]', 'Play [Space]'),
+    ('Пауза [пробел]', 'Pause [Space]'),
+    ('Играть кусок', 'Play piece'),
+    ('Не найден VLC: проигрывание недоступно (нужна папка vlc с libvlc.dll рядом с WalkerCut26.exe).%s%s',
+     'VLC not found: no playback (the folder vlc with libvlc.dll must be next to WalkerCut26.exe).%s%s'),
+    ('VLC не смог проиграть файл: %s', 'VLC cannot play the file: %s')
   );
 
 function Tr(Name: TTextName): string;
