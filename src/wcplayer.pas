@@ -26,6 +26,8 @@ type
     FView: TWinControl;
     FTried, FReady: Boolean;
     FErrorText: string;
+    FVolume: Integer;             { 0..100, kept between the plays }
+    FRate: Double;                { 1: normal speed }
     function LibraryPath: string;
     procedure ReleasePlayer;
   public
@@ -40,11 +42,13 @@ type
     procedure Stop;
     procedure Seek(Seconds: Double);
     procedure SetVolume(Percent: Integer);
+    procedure SetRate(Rate: Double);
     { seconds, -1 if not known }
     function Position: Double;
     function State: TPlayerState;
     function Version: string;
     property ErrorText: string read FErrorText;
+    property Rate: Double read FRate;
   end;
 
 implementation
@@ -61,6 +65,8 @@ constructor TVideoPlayer.Create(View: TWinControl);
 begin
   inherited Create;
   FView := View;
+  FVolume := 100;
+  FRate := 1;
 end;
 
 destructor TVideoPlayer.Destroy;
@@ -198,6 +204,9 @@ begin
     ReleasePlayer;
     Exit;
   end;
+  { every play is a new player: the volume and the speed are given again }
+  SetVolume(FVolume);
+  SetRate(FRate);
   Result := True;
 end;
 
@@ -229,8 +238,21 @@ end;
 
 procedure TVideoPlayer.SetVolume(Percent: Integer);
 begin
+  if Percent < 0 then
+    Percent := 0;
+  FVolume := Percent;
   if (FPlayer <> nil) and (libvlc_audio_set_volume <> nil) then
     libvlc_audio_set_volume(FPlayer, Percent);
+end;
+
+{ the sound keeps its pitch: the scaletempo filter of VLC }
+procedure TVideoPlayer.SetRate(Rate: Double);
+begin
+  if Rate <= 0 then
+    Rate := 1;
+  FRate := Rate;
+  if (FPlayer <> nil) and (libvlc_media_player_set_rate <> nil) then
+    libvlc_media_player_set_rate(FPlayer, Rate);
 end;
 
 function TVideoPlayer.Position: Double;

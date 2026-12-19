@@ -11,7 +11,7 @@ unit wcmain;
 interface
 
 uses
-  Classes, SysUtils, Forms, Controls, StdCtrls, ExtCtrls, ComCtrls, Dialogs, Graphics, LCLType,
+  Classes, SysUtils, Forms, Controls, StdCtrls, ExtCtrls, ComCtrls, Dialogs, Graphics, LCLType, Buttons,
   IniFiles, LazFileUtils, Math, wclang, wcffmpeg, wcjoin, wcplayer;
 
 type
@@ -57,7 +57,12 @@ type
     PositionBar: TTrackBar;
     TimeRow, RangeRow: TPanel;
     TimeLabel: TLabel;
-    StepButtons: array[0..5] of TButton;
+    { to the start, -10 s, -1 s, a frame back, a frame forward, +1 s, +10 s, to the end }
+    TransportButtons: array[0..7] of TSpeedButton;
+    VolumeIcon: TImage;
+    VolumeBar: TTrackBar;
+    RateBox: TComboBox;
+    PlayGlyph, PauseGlyph: TBitmap;
     StartLabel, EndLabel, LengthLabel: TLabel;
     StartEdit, EndEdit: TEdit;
     SetStartButton, SetEndButton, WholeButton: TButton;
@@ -74,7 +79,7 @@ type
     JoinRunning: Boolean;
     { playback (libVLC) }
     VideoView: TPanel;
-    PlayButton, PlayPieceButton: TButton;
+    PlayButton, PlayPieceButton: TSpeedButton;
     Player: TVideoPlayer;
     PlayMode: (pmNone, pmPlaying);
     PlayUntil: Double;            { the end of the piece being played, -1: to the end }
@@ -153,6 +158,10 @@ type
     procedure RefreshPlayTime;
     function PlayTime: Double;
     procedure UpdatePlayButton;
+    procedure ApplyHints;
+    procedure VolumeChange(Sender: TObject);
+    procedure RateChange(Sender: TObject);
+    function AddTransport(Glyph: TBitmap; const ButtonText: string; ButtonWidth: Integer; Handler: TNotifyEvent): TSpeedButton;
     procedure CheckPlayback;
     procedure PlayClick(Sender: TObject);
     procedure PlayPieceClick(Sender: TObject);
@@ -170,9 +179,80 @@ implementation
 const
   HeightValues: array[0..5] of Integer = (0, 1080, 720, 480, 360, 240);
   Presets: array[0..5] of string = ('ultrafast', 'superfast', 'veryfast', 'faster', 'medium', 'slow');
-  StepSeconds: array[0..5] of Double = (-10, -1, 0, 0, 1, 10);   { 2 and 3: a frame back and forward }
-  StepCaptions: array[0..5] of string = ('« 10 s', '‹ 1 s', '‹ |', '| ›', '1 s ›', '10 s »');
+  { the transport buttons: 0 to the start, 3 and 4 a frame, 7 to the end; the rest seconds }
+  StepSeconds: array[0..7] of Double = (0, -10, -1, 0, 0, 1, 10, 0);
+  Rates: array[0..8] of Double = (0.25, 0.5, 0.75, 1, 1.25, 1.5, 2, 3, 4);
   PreviewHeight = 540;
+
+type
+  TGlyphKind = (gkToStart, gkFrameBack, gkPlay, gkPause, gkFrameFwd, gkToEnd, gkPiece, gkSpeaker);
+
+{ the pictures of the transport buttons, drawn here: the fonts of Windows 7 have no such signs }
+function MakeGlyph(Kind: TGlyphKind): TBitmap;
+const
+  Ink = TColor($303030);
+  Back = clFuchsia;
+begin
+  Result := TBitmap.Create;
+  Result.SetSize(16, 16);
+  with Result.Canvas do
+  begin
+    Brush.Color := Back;
+    FillRect(0, 0, 16, 16);
+    Brush.Color := Ink;
+    Pen.Color := Ink;
+    case Kind of
+      gkPlay:
+        Polygon([Point(4, 2), Point(12, 8), Point(4, 14)]);
+      gkPause:
+        begin
+          FillRect(4, 3, 7, 14);
+          FillRect(9, 3, 12, 14);
+        end;
+      gkToStart:
+        begin
+          FillRect(2, 3, 4, 14);
+          Polygon([Point(13, 3), Point(5, 8), Point(13, 13)]);
+        end;
+      gkToEnd:
+        begin
+          FillRect(12, 3, 14, 14);
+          Polygon([Point(2, 3), Point(10, 8), Point(2, 13)]);
+        end;
+      gkFrameBack:
+        begin
+          Polygon([Point(10, 3), Point(3, 8), Point(10, 13)]);
+          FillRect(11, 3, 13, 14);
+        end;
+      gkFrameFwd:
+        begin
+          FillRect(3, 3, 5, 14);
+          Polygon([Point(6, 3), Point(13, 8), Point(6, 13)]);
+        end;
+      gkPiece:
+        begin
+          FillRect(1, 2, 3, 14);
+          FillRect(1, 2, 5, 4);
+          FillRect(1, 12, 5, 14);
+          FillRect(13, 2, 15, 14);
+          FillRect(11, 2, 15, 4);
+          FillRect(11, 12, 15, 14);
+          Polygon([Point(6, 5), Point(10, 8), Point(6, 11)]);
+        end;
+      gkSpeaker:
+        begin
+          FillRect(1, 6, 4, 11);
+          Polygon([Point(4, 6), Point(8, 2), Point(8, 14), Point(4, 10)]);
+          Line(10, 6, 10, 11);
+          Line(12, 4, 12, 13);
+          Line(14, 2, 14, 15);
+        end;
+    end;
+  end;
+  Result.TransparentColor := Back;
+  Result.TransparentMode := tmFixed;
+  Result.Transparent := True;
+end;
 
 { TMainWindow }
 
@@ -187,6 +267,8 @@ begin
   PlayUntil := -1;
   BuildWindow;
   Player := TVideoPlayer.Create(VideoView);
+  Player.SetVolume(VolumeBar.Position);
+  Player.SetRate(Rates[RateBox.ItemIndex]);
   LoadSettings;
   ApplyLanguage;
   SelectSavedHeight;
@@ -197,6 +279,8 @@ end;
 destructor TMainWindow.Destroy;
 begin
   Player.Free;
+  PlayGlyph.Free;
+  PauseGlyph.Free;
   Job.Free;
   Pieces.Free;
   Grabber.Free;
@@ -235,6 +319,7 @@ begin
   Constraints.MinHeight := 600;
   Position := poScreenCenter;
   KeyPreview := True;
+  ShowHint := True;
   AllowDropFiles := True;
   OnKeyDown := @WindowKeyDown;
   OnKeyUp := @WindowKeyUp;
@@ -432,22 +517,55 @@ begin
   TimeRow.ChildSizing.TopBottomSpacing := 4;
   TimeRow.ChildSizing.HorizontalSpacing := 6;
   TimeRow.ChildSizing.Layout := cclLeftToRightThenTopToBottom;
-  TimeRow.ChildSizing.ControlsPerLine := 9;
-  PlayButton := AddButton(TimeRow, 112, @PlayClick);
-  PlayButton.Font.Style := [fsBold];
-  PlayPieceButton := AddButton(TimeRow, 100, @PlayPieceClick);
+  TimeRow.ChildSizing.HorizontalSpacing := 3;
+  TimeRow.ChildSizing.ControlsPerLine := 15;
+  PlayGlyph := MakeGlyph(gkPlay);
+  PauseGlyph := MakeGlyph(gkPause);
+  { to the start, -10 s, -1 s, a frame back, play, a frame forward, +1 s, +10 s, to the end, the piece }
+  TransportButtons[0] := AddTransport(MakeGlyph(gkToStart), '', 30, @StepClick);
+  TransportButtons[1] := AddTransport(nil, '', 44, @StepClick);
+  TransportButtons[2] := AddTransport(nil, '', 40, @StepClick);
+  TransportButtons[3] := AddTransport(MakeGlyph(gkFrameBack), '', 30, @StepClick);
+  PlayButton := AddTransport(nil, '', 40, @PlayClick);
+  TransportButtons[4] := AddTransport(MakeGlyph(gkFrameFwd), '', 30, @StepClick);
+  TransportButtons[5] := AddTransport(nil, '', 40, @StepClick);
+  TransportButtons[6] := AddTransport(nil, '', 44, @StepClick);
+  TransportButtons[7] := AddTransport(MakeGlyph(gkToEnd), '', 30, @StepClick);
+  for Index := 0 to High(TransportButtons) do
+    TransportButtons[Index].Tag := Index;
+  PlayPieceButton := AddTransport(MakeGlyph(gkPiece), '', 30, @PlayPieceClick);
   TimeLabel := TLabel.Create(Self);
   TimeLabel.Parent := TimeRow;
   TimeLabel.Font.Style := [fsBold];
   TimeLabel.Layout := tlCenter;
-  TimeLabel.Constraints.MinWidth := 200;
-  for Index := 0 to High(StepButtons) do
-  begin
-    StepButtons[Index] := AddButton(TimeRow, 50, @StepClick);
-    StepButtons[Index].Tag := Index;
-    StepButtons[Index].Caption := StepCaptions[Index];
-    StepButtons[Index].TabStop := False;
-  end;
+  TimeLabel.Alignment := taCenter;
+  TimeLabel.Constraints.MinWidth := 190;
+  VolumeIcon := TImage.Create(Self);
+  VolumeIcon.Parent := TimeRow;
+  VolumeIcon.Width := 18;
+  VolumeIcon.Center := True;
+  VolumeIcon.Transparent := True;
+  VolumeIcon.Picture.Bitmap := MakeGlyph(gkSpeaker);
+  VolumeBar := TTrackBar.Create(Self);
+  VolumeBar.Parent := TimeRow;
+  VolumeBar.Width := 80;
+  VolumeBar.Min := 0;
+  VolumeBar.Max := 100;
+  VolumeBar.Position := 100;
+  VolumeBar.TickStyle := tsNone;
+  VolumeBar.LineSize := 5;
+  VolumeBar.PageSize := 10;
+  VolumeBar.TabStop := False;
+  VolumeBar.OnChange := @VolumeChange;
+  RateBox := TComboBox.Create(Self);
+  RateBox.Parent := TimeRow;
+  RateBox.Style := csDropDownList;
+  RateBox.Width := 64;
+  for Index := 0 to High(Rates) do
+    RateBox.Items.Add(FormatFloat('0.##', Rates[Index]) + '×');
+  RateBox.ItemIndex := 3;
+  RateBox.TabStop := False;
+  RateBox.OnChange := @RateChange;
   RangeRow := TPanel.Create(Self);
   RangeRow.Parent := BottomPanel;
   RangeRow.Align := alTop;
@@ -570,7 +688,11 @@ begin
   SetEndButton.Caption := Tr(txtSetEnd);
   WholeButton.Caption := Tr(txtWholeFile);
   UpdatePlayButton;
-  PlayPieceButton.Caption := Tr(txtPlayPiece);
+  TransportButtons[1].Caption := Tr(txtStepBack10);
+  TransportButtons[2].Caption := Tr(txtStepBack1);
+  TransportButtons[5].Caption := Tr(txtStepFwd1);
+  TransportButtons[6].Caption := Tr(txtStepFwd10);
+  ApplyHints;
   KeysLabel.Caption := Tr(txtKeysHelp);
   AddPieceButton.Caption := Tr(txtAddPiece);
   ReplacePieceButton.Caption := Tr(txtReplacePiece);
@@ -632,6 +754,10 @@ begin
     SavedHeight := Ini.ReadInteger('export', 'height', 0);
     QualityBar.Position := Ini.ReadInteger('export', 'crf', 26);
     SizeEdit.Text := IntToStr(Ini.ReadInteger('export', 'sizemb', 50));
+    VolumeBar.Position := Ini.ReadInteger('play', 'volume', 100);
+    RateBox.ItemIndex := Ini.ReadInteger('play', 'rate', 3);
+    if RateBox.ItemIndex < 0 then
+      RateBox.ItemIndex := 3;
     SizeCheck.Checked := Ini.ReadBool('export', 'sizeon', False);
     SelectFolderDialog.InitialDir := Ini.ReadString('window', 'batchfolder', '');
     SpeedBox.ItemIndex := SpeedBox.Items.IndexOf(Ini.ReadString('export', 'preset', 'veryfast'));
@@ -672,6 +798,8 @@ begin
         Ini.WriteInteger('export', 'height', HeightValues[HeightIndex]);
       Ini.WriteInteger('export', 'crf', QualityBar.Position);
       Ini.WriteInteger('export', 'sizemb', StrToIntDef(Trim(SizeEdit.Text), 50));
+      Ini.WriteInteger('play', 'volume', VolumeBar.Position);
+      Ini.WriteInteger('play', 'rate', RateBox.ItemIndex);
       Ini.WriteBool('export', 'sizeon', SizeCheck.Checked);
       if SelectFolderDialog.InitialDir <> '' then
         Ini.WriteString('window', 'batchfolder', SelectFolderDialog.InitialDir);
@@ -1256,8 +1384,10 @@ begin
   SetStartButton.Enabled := HaveFile and not Running;
   SetEndButton.Enabled := HaveFile and not Running;
   WholeButton.Enabled := HaveFile and not Running;
-  for Index := 0 to High(StepButtons) do
-    StepButtons[Index].Enabled := HaveFile;
+  for Index := 0 to High(TransportButtons) do
+    TransportButtons[Index].Enabled := HaveFile;
+  PlayButton.Enabled := HaveFile;
+  PlayPieceButton.Enabled := HaveFile;
   AddPieceButton.Enabled := HaveFile and not Running;
   ReplacePieceButton.Enabled := HaveFile and not Running and (PieceView.Selected <> nil);
   DeletePieceButton.Enabled := not Running and (PieceView.Selected <> nil);
@@ -1539,16 +1669,18 @@ procedure TMainWindow.StepClick(Sender: TObject);
 var
   Index: Integer;
 begin
-  Index := (Sender as TButton).Tag;
+  Index := (Sender as TControl).Tag;
   { a frame step stops the playback: the frames come from ffmpeg }
-  if (Index in [2, 3]) and (PlayMode <> pmNone) then
+  if (Index in [3, 4]) and (PlayMode <> pmNone) then
   begin
     RefreshPlayTime;
     StopPlayback;
   end;
   case Index of
-    2: SetCurrentTime(CurrentTime - FrameStep);
-    3: SetCurrentTime(CurrentTime + FrameStep);
+    0: SetCurrentTime(0);
+    3: SetCurrentTime(CurrentTime - FrameStep);
+    4: SetCurrentTime(CurrentTime + FrameStep);
+    7: SetCurrentTime(Media.Duration);
   else
     SetCurrentTime(CurrentTime + StepSeconds[Index]);
   end;
@@ -1770,12 +1902,106 @@ end;
 
 { playback }
 
+function TMainWindow.AddTransport(Glyph: TBitmap; const ButtonText: string; ButtonWidth: Integer;
+  Handler: TNotifyEvent): TSpeedButton;
+begin
+  Result := TSpeedButton.Create(Self);
+  Result.Parent := TimeRow;
+  Result.Width := ButtonWidth;
+  Result.Height := 28;
+  Result.Caption := ButtonText;
+  if Glyph <> nil then
+  begin
+    Result.Glyph := Glyph;
+    Glyph.Free;
+  end;
+  Result.OnClick := Handler;
+end;
+
+procedure TMainWindow.VolumeChange(Sender: TObject);
+begin
+  if Player <> nil then
+    Player.SetVolume(VolumeBar.Position);
+  VolumeBar.Hint := Format(Tr(hintVolume), [VolumeBar.Position]);
+  VolumeIcon.Hint := VolumeBar.Hint;
+end;
+
+procedure TMainWindow.RateChange(Sender: TObject);
+var
+  Seconds: Double;
+begin
+  if (Player = nil) or (RateBox.ItemIndex < 0) then
+    Exit;
+  if PlayMode = pmPlaying then
+  begin
+    { the time counted so far at the old speed, then from there at the new one }
+    Seconds := PlayTime;
+    Player.SetRate(Rates[RateBox.ItemIndex]);
+    PlayStart := Seconds;
+    VlcTime := -1;
+    VlcTick := GetTickCount64;
+  end
+  else
+    Player.SetRate(Rates[RateBox.ItemIndex]);
+end;
+
+procedure TMainWindow.ApplyHints;
+begin
+  OpenButton.Hint := Tr(hintOpen);
+  ExportButton.Hint := Tr(hintExport);
+  CancelButton.Hint := Tr(hintCancel);
+  LanguageBox.Hint := Tr(hintLanguage);
+  LanguageLabel.Hint := LanguageBox.Hint;
+  TransportButtons[0].Hint := Tr(hintToStart);
+  TransportButtons[1].Hint := Tr(hintBack10);
+  TransportButtons[2].Hint := Tr(hintBack1);
+  TransportButtons[3].Hint := Tr(hintFrameBack);
+  TransportButtons[4].Hint := Tr(hintFrameFwd);
+  TransportButtons[5].Hint := Tr(hintFwd1);
+  TransportButtons[6].Hint := Tr(hintFwd10);
+  TransportButtons[7].Hint := Tr(hintToEnd);
+  PlayButton.Hint := Tr(hintPlay);
+  PlayPieceButton.Hint := Tr(hintPlayPiece);
+  VolumeBar.Hint := Format(Tr(hintVolume), [VolumeBar.Position]);
+  VolumeIcon.Hint := VolumeBar.Hint;
+  RateBox.Hint := Tr(hintRate);
+  PositionBar.Hint := Tr(hintSlider);
+  TimeLabel.Hint := Tr(hintTime);
+  StartEdit.Hint := Tr(hintStartEdit);
+  EndEdit.Hint := Tr(hintEndEdit);
+  SetStartButton.Hint := Tr(hintSetStart);
+  SetEndButton.Hint := Tr(hintSetEnd);
+  WholeButton.Hint := Tr(hintWhole);
+  InfoMemo.Hint := Tr(hintInfo);
+  ModeGroup.Hint := Tr(hintMode);
+  HeightBox.Hint := Tr(hintHeight);
+  HeightLabel.Hint := HeightBox.Hint;
+  QualityBar.Hint := Tr(hintQuality);
+  QualityLabel.Hint := QualityBar.Hint;
+  SizeCheck.Hint := Tr(hintSize);
+  SizeEdit.Hint := SizeCheck.Hint;
+  SpeedBox.Hint := Tr(hintPreset);
+  SpeedLabel.Hint := SpeedBox.Hint;
+  OutputEdit.Hint := Tr(hintOutput);
+  BrowseButton.Hint := Tr(hintBrowse);
+  AddPieceButton.Hint := Tr(hintAdd);
+  ReplacePieceButton.Hint := Tr(hintReplace);
+  DeletePieceButton.Hint := Tr(hintDelete);
+  UpButton.Hint := Tr(hintUp);
+  DownButton.Hint := Tr(hintDown);
+  ClearButton.Hint := Tr(hintClear);
+  OpenListButton.Hint := Tr(hintOpenList);
+  SaveListButton.Hint := Tr(hintSaveList);
+  JoinButton.Hint := Tr(hintJoin);
+  PieceView.Hint := Tr(hintList);
+end;
+
 procedure TMainWindow.UpdatePlayButton;
 begin
   if PlayMode = pmPlaying then
-    PlayButton.Caption := Tr(txtPause)
+    PlayButton.Glyph := PauseGlyph
   else
-    PlayButton.Caption := Tr(txtPlay);
+    PlayButton.Glyph := PlayGlyph;
 end;
 
 procedure TMainWindow.ShowPlayTime(Seconds: Double);
@@ -1807,7 +2033,7 @@ begin
   end;
   if VlcTime < 0 then
     Exit(PlayStart);
-  Result := VlcTime + Min(NowTick - VlcTick, 500) / 1000;
+  Result := VlcTime + Min(NowTick - VlcTick, 500) / 1000 * Player.Rate;
 end;
 
 procedure TMainWindow.RefreshPlayTime;
