@@ -19,7 +19,11 @@ type
     txtOutput, txtBrowse, txtExportDone, txtExportFailed, txtExportCanceled,
     txtProgress, txtRemaining, txtNoTools, txtProbeFailed, txtBadTime, txtBadRange,
     txtOverwrite, txtSameFile, txtVideoFiles, txtAllFiles, txtKeysHelp, txtBusy,
-    txtPreviewFailed, txtCut
+    txtPreviewFailed, txtCut,
+    txtPieces, txtAddPiece, txtReplacePiece, txtDeletePiece, txtMoveUp, txtMoveDown, txtClearPieces,
+    txtOpenList, txtSaveList, txtJoin, txtColFile, txtColLength, txtTotal, txtListFiles,
+    txtListMissing, txtListFailed, txtNoPieces, txtIncompatible, txtJoined, txtJoinTitle,
+    txtSelectPiece, txtStep, txtClearAsk, txtJoinDone, txtKeysHelpList, txtNoSound
   );
 
 var
@@ -83,7 +87,34 @@ const
      'Left and Right: a second, Shift: 10 seconds, Ctrl: a frame, I and O: start and end'),
     ('Идёт экспорт', 'Exporting'),
     ('Кадр не получен', 'No frame'),
-    ('вырезка', 'cut')
+    ('вырезка', 'cut'),
+    ('Куски для склейки', 'Pieces to join'),
+    ('Добавить [A]', 'Add [A]'),
+    ('Заменить', 'Replace'),
+    ('Удалить', 'Delete'),
+    ('Выше', 'Up'),
+    ('Ниже', 'Down'),
+    ('Очистить', 'Clear'),
+    ('Открыть список…', 'Open list…'),
+    ('Сохранить список…', 'Save list…'),
+    ('Склеить…', 'Join…'),
+    ('Файл', 'File'),
+    ('Длина', 'Length'),
+    ('кусков: %d, всего %s', 'pieces: %d, total %s'),
+    ('Список кусков WalkerCut26', 'WalkerCut26 piece list'),
+    ('Не найдены или не читаются файлы, их куски пропущены:%s', 'Files not found or unreadable, their pieces are left out:%s'),
+    ('Не удалось прочитать список: %s', 'Cannot read the list: %s'),
+    ('Список пуст: добавьте куски кнопкой «Добавить» или клавишей A.', 'The list is empty: add pieces with Add or the A key.'),
+    ('Без перекодирования склеиваются только куски с одинаковыми кодеками, размером кадра и звуком. Различаются:%s%s%sСклеить с перекодированием?',
+     'Without re-encoding only pieces with the same codecs, frame size and sound can be joined. These differ:%s%s%sJoin with re-encoding?'),
+    ('склейка', 'joined'),
+    ('Склеить в файл', 'Join into a file'),
+    ('Выберите кусок в списке', 'Select a piece in the list'),
+    ('шаг %d из %d', 'step %d of %d'),
+    ('Очистить список кусков?', 'Clear the list of pieces?'),
+    ('Склеено: %s', 'Joined: %s'),
+    ('A — добавить кусок в список, Delete — удалить выбранный', 'A: add the piece to the list, Delete: remove the selected one'),
+    ('без звука', 'no sound')
   );
 
 function Tr(Name: TTextName): string;

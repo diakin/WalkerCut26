@@ -12,7 +12,7 @@ interface
 
 uses
   Classes, SysUtils, Forms, Controls, StdCtrls, ExtCtrls, ComCtrls, Dialogs, Graphics, LCLType,
-  IniFiles, LazFileUtils, wclang, wcffmpeg;
+  IniFiles, LazFileUtils, wclang, wcffmpeg, wcjoin;
 
 type
   TMainWindow = class(TForm)
@@ -53,13 +53,23 @@ type
     StartEdit, EndEdit: TEdit;
     SetStartButton, SetEndButton, WholeButton: TButton;
     KeysLabel: TLabel;
+    { the list of pieces }
+    ListPanel, ListButtons: TPanel;
+    PieceView: TListView;
+    AddPieceButton, ReplacePieceButton, DeletePieceButton, UpButton, DownButton, ClearButton,
+      OpenListButton, SaveListButton, JoinButton: TButton;
+    TotalLabel: TLabel;
+    ListOpenDialog: TOpenDialog;
+    ListSaveDialog, JoinDialog: TSaveDialog;
+    Pieces: TPieceList;
+    JoinRunning: Boolean;
     { work }
     PreviewTimer, PollTimer: TTimer;
     OpenDialog: TOpenDialog;
     SaveDialog: TSaveDialog;
     Media: TMediaInfo;
     Grabber: TFrameGrabber;
-    Job: TExportJob;
+    Job: TBatchJob;
     CurrentTime: Double;
     FUpdating: Boolean;
     SettingsFile: string;
@@ -100,6 +110,20 @@ type
     procedure WindowDropFiles(Sender: TObject; const FileNames: array of string);
     procedure WindowCloseQuery(Sender: TObject; var CanClose: Boolean);
     procedure WindowShow(Sender: TObject);
+    procedure BuildList;
+    procedure ShowPieces(SelectIndex: Integer);
+    function SelectedPiece: Integer;
+    function CurrentPiece(out Piece: TPiece): Boolean;
+    function JoinTarget(const Settings: TExportSettings): string;
+    procedure AddPieceClick(Sender: TObject);
+    procedure ReplacePieceClick(Sender: TObject);
+    procedure DeletePieceClick(Sender: TObject);
+    procedure MovePieceClick(Sender: TObject);
+    procedure ClearPiecesClick(Sender: TObject);
+    procedure OpenListClick(Sender: TObject);
+    procedure SaveListClick(Sender: TObject);
+    procedure JoinClick(Sender: TObject);
+    procedure PieceSelect(Sender: TObject; Item: TListItem; Selected: Boolean);
   public
     constructor Create(TheOwner: TComponent); override;
     destructor Destroy; override;
@@ -123,7 +147,8 @@ constructor TMainWindow.Create(TheOwner: TComponent);
 begin
   inherited CreateNew(TheOwner, 0);
   Grabber := TFrameGrabber.Create;
-  Job := TExportJob.Create;
+  Job := TBatchJob.Create;
+  Pieces := TPieceList.Create;
   Media := Default(TMediaInfo);
   BuildWindow;
   LoadSettings;
@@ -136,6 +161,7 @@ end;
 destructor TMainWindow.Destroy;
 begin
   Job.Free;
+  Pieces.Free;
   Grabber.Free;
   inherited Destroy;
 end;
@@ -163,7 +189,7 @@ var
 begin
   Caption := 'WalkerCut26';
   Width := 1180;
-  Height := 740;
+  Height := 880;
   if Height > Screen.WorkAreaHeight - 40 then
     Height := Screen.WorkAreaHeight - 40;
   if Width > Screen.WorkAreaWidth - 20 then
@@ -322,7 +348,7 @@ begin
   BottomPanel := TPanel.Create(Self);
   BottomPanel.Parent := LeftPanel;
   BottomPanel.Align := alBottom;
-  BottomPanel.Height := 150;
+  BottomPanel.Height := 150 + 180;
   BottomPanel.BevelOuter := bvNone;
   PositionBar := TTrackBar.Create(Self);
   PositionBar.Parent := BottomPanel;
@@ -393,6 +419,7 @@ begin
   KeysLabel.Top := 120;
   KeysLabel.BorderSpacing.Left := 8;
   KeysLabel.Font.Color := clGrayText;
+  BuildList;
 
   { the frame }
   PreviewPanel := TPanel.Create(Self);
@@ -462,6 +489,26 @@ begin
   SetEndButton.Caption := Tr(txtSetEnd);
   WholeButton.Caption := Tr(txtWholeFile);
   KeysLabel.Caption := Tr(txtKeysHelp);
+  AddPieceButton.Caption := Tr(txtAddPiece);
+  ReplacePieceButton.Caption := Tr(txtReplacePiece);
+  DeletePieceButton.Caption := Tr(txtDeletePiece);
+  UpButton.Caption := Tr(txtMoveUp);
+  DownButton.Caption := Tr(txtMoveDown);
+  ClearButton.Caption := Tr(txtClearPieces);
+  OpenListButton.Caption := Tr(txtOpenList);
+  SaveListButton.Caption := Tr(txtSaveList);
+  JoinButton.Caption := Tr(txtJoin);
+  PieceView.Columns[1].Caption := Tr(txtColFile);
+  PieceView.Columns[2].Caption := Tr(txtStart);
+  PieceView.Columns[3].Caption := Tr(txtEnd);
+  PieceView.Columns[4].Caption := Tr(txtColLength);
+  TotalLabel.Caption := Format(Tr(txtTotal), [Pieces.Count, FormatTime(Pieces.TotalLength)]) +
+    '.   ' + Tr(txtKeysHelpList);
+  ListOpenDialog.Title := Tr(txtOpenList);
+  ListOpenDialog.Filter := Tr(txtListFiles) + ' (*.wcut)|*.wcut|' + Tr(txtAllFiles) + '|*.*';
+  ListSaveDialog.Title := Tr(txtSaveList);
+  ListSaveDialog.Filter := ListOpenDialog.Filter;
+  JoinDialog.Filter := 'MP4|*.mp4|MKV|*.mkv|' + Tr(txtAllFiles) + '|*.*';
   OpenDialog.Title := Tr(txtOpenHint);
   OpenDialog.Filter := Tr(txtVideoFiles) + '|*.mp4;*.mkv;*.avi;*.mov;*.wmv;*.webm;*.flv;*.m4v;*.mpg;*.mpeg;*.ts;*.mts;*.m2ts;*.3gp|' +
     Tr(txtAllFiles) + '|*.*';
@@ -505,6 +552,7 @@ begin
     if SpeedBox.ItemIndex < 0 then
       SpeedBox.ItemIndex := 2;
     OpenDialog.InitialDir := Ini.ReadString('window', 'folder', '');
+    ListOpenDialog.InitialDir := Ini.ReadString('window', 'listfolder', '');
   finally
     Ini.Free;
   end;
@@ -540,12 +588,364 @@ begin
       Ini.WriteString('export', 'preset', SpeedBox.Text);
       if OpenDialog.InitialDir <> '' then
         Ini.WriteString('window', 'folder', OpenDialog.InitialDir);
+      if ListOpenDialog.InitialDir <> '' then
+        Ini.WriteString('window', 'listfolder', ListOpenDialog.InitialDir);
     finally
       Ini.Free;
     end;
   except
     { settings are a convenience: a read-only folder is not an error }
   end;
+end;
+
+{ the list of pieces: under the slider and the piece, the rest of BottomPanel }
+procedure TMainWindow.BuildList;
+var
+  Column: TListColumn;
+begin
+  ListPanel := TPanel.Create(Self);
+  ListPanel.Parent := BottomPanel;
+  ListPanel.Align := alClient;
+  ListPanel.BevelOuter := bvNone;
+  ListPanel.BorderSpacing.Left := 8;
+  ListPanel.BorderSpacing.Right := 8;
+  ListPanel.BorderSpacing.Top := 4;
+  ListButtons := TPanel.Create(Self);
+  ListButtons.Parent := ListPanel;
+  ListButtons.Align := alTop;
+  ListButtons.Height := 34;
+  ListButtons.BevelOuter := bvNone;
+  ListButtons.ChildSizing.TopBottomSpacing := 3;
+  ListButtons.ChildSizing.HorizontalSpacing := 4;
+  ListButtons.ChildSizing.Layout := cclLeftToRightThenTopToBottom;
+  ListButtons.ChildSizing.ControlsPerLine := 10;
+  AddPieceButton := AddButton(ListButtons, 96, @AddPieceClick);
+  ReplacePieceButton := AddButton(ListButtons, 76, @ReplacePieceClick);
+  DeletePieceButton := AddButton(ListButtons, 70, @DeletePieceClick);
+  UpButton := AddButton(ListButtons, 56, @MovePieceClick);
+  UpButton.Tag := -1;
+  DownButton := AddButton(ListButtons, 56, @MovePieceClick);
+  DownButton.Tag := 1;
+  ClearButton := AddButton(ListButtons, 76, @ClearPiecesClick);
+  OpenListButton := AddButton(ListButtons, 116, @OpenListClick);
+  SaveListButton := AddButton(ListButtons, 130, @SaveListClick);
+  JoinButton := AddButton(ListButtons, 86, @JoinClick);
+  JoinButton.Font.Style := [fsBold];
+  TotalLabel := TLabel.Create(Self);
+  TotalLabel.Parent := ListPanel;
+  TotalLabel.Align := alBottom;
+  TotalLabel.BorderSpacing.Top := 2;
+  TotalLabel.BorderSpacing.Bottom := 4;
+  PieceView := TListView.Create(Self);
+  PieceView.Parent := ListPanel;
+  PieceView.Align := alClient;
+  PieceView.ReadOnly := True;
+  PieceView.RowSelect := True;
+  PieceView.HideSelection := False;
+  PieceView.MultiSelect := False;
+  Column := PieceView.Columns.Add;
+  Column.Caption := '#';
+  Column.Width := 36;
+  Column := PieceView.Columns.Add;
+  Column.Width := 330;
+  Column := PieceView.Columns.Add;
+  Column.Width := 100;
+  Column := PieceView.Columns.Add;
+  Column.Width := 100;
+  Column := PieceView.Columns.Add;
+  Column.Width := 100;
+  PieceView.ViewStyle := vsReport;
+  PieceView.OnSelectItem := @PieceSelect;
+
+  ListOpenDialog := TOpenDialog.Create(Self);
+  ListOpenDialog.Options := ListOpenDialog.Options + [ofFileMustExist];
+  ListSaveDialog := TSaveDialog.Create(Self);
+  ListSaveDialog.DefaultExt := 'wcut';
+  ListSaveDialog.Options := ListSaveDialog.Options + [ofOverwritePrompt];
+  JoinDialog := TSaveDialog.Create(Self);
+  JoinDialog.DefaultExt := 'mp4';
+end;
+
+procedure TMainWindow.ShowPieces(SelectIndex: Integer);
+var
+  Index: Integer;
+  Item: TListItem;
+  Piece: TPiece;
+begin
+  FUpdating := True;
+  PieceView.Items.BeginUpdate;
+  try
+    PieceView.Items.Clear;
+    for Index := 0 to Pieces.Count - 1 do
+    begin
+      Piece := Pieces[Index];
+      Item := PieceView.Items.Add;
+      Item.Caption := IntToStr(Index + 1);
+      Item.SubItems.Add(ExtractFileName(Piece.FileName));
+      Item.SubItems.Add(FormatTime(Piece.StartTime));
+      Item.SubItems.Add(FormatTime(Piece.EndTime));
+      Item.SubItems.Add(FormatTime(PieceLength(Piece)));
+    end;
+  finally
+    PieceView.Items.EndUpdate;
+  end;
+  if (SelectIndex >= 0) and (SelectIndex < PieceView.Items.Count) then
+  begin
+    PieceView.Selected := PieceView.Items[SelectIndex];
+    PieceView.Selected.MakeVisible(False);
+  end;
+  FUpdating := False;
+  TotalLabel.Caption := Format(Tr(txtTotal), [Pieces.Count, FormatTime(Pieces.TotalLength)]) +
+    '.   ' + Tr(txtKeysHelpList);
+  UpdateControls;
+end;
+
+function TMainWindow.SelectedPiece: Integer;
+begin
+  Result := -1;
+  if PieceView.Selected <> nil then
+    Result := PieceView.Selected.Index;
+end;
+
+{ the piece now marked in the window: the open file, Start and End }
+function TMainWindow.CurrentPiece(out Piece: TPiece): Boolean;
+begin
+  Piece := Default(TPiece);
+  Result := False;
+  if not Media.Valid then
+    Exit;
+  if not ParseTime(StartEdit.Text, Piece.StartTime) or not ParseTime(EndEdit.Text, Piece.EndTime) then
+  begin
+    MessageDlg(Tr(txtBadTime), mtWarning, [mbOK], 0);
+    Exit;
+  end;
+  if Piece.EndTime > Media.Duration then
+    Piece.EndTime := Media.Duration;
+  if Piece.EndTime - Piece.StartTime < 0.05 then
+  begin
+    MessageDlg(Tr(txtBadRange), mtWarning, [mbOK], 0);
+    Exit;
+  end;
+  Piece.FileName := Media.FileName;
+  Piece.Media := Media;
+  Result := True;
+end;
+
+procedure TMainWindow.AddPieceClick(Sender: TObject);
+var
+  Piece: TPiece;
+begin
+  if (Job.State = esRunning) or not CurrentPiece(Piece) then
+    Exit;
+  Pieces.Add(Piece);
+  ShowPieces(Pieces.Count - 1);
+end;
+
+procedure TMainWindow.ReplacePieceClick(Sender: TObject);
+var
+  Piece: TPiece;
+  Index: Integer;
+begin
+  Index := SelectedPiece;
+  if Index < 0 then
+  begin
+    MessageDlg(Tr(txtSelectPiece), mtInformation, [mbOK], 0);
+    Exit;
+  end;
+  if (Job.State = esRunning) or not CurrentPiece(Piece) then
+    Exit;
+  Pieces.Replace(Index, Piece);
+  ShowPieces(Index);
+end;
+
+procedure TMainWindow.DeletePieceClick(Sender: TObject);
+var
+  Index: Integer;
+begin
+  Index := SelectedPiece;
+  if (Index < 0) or (Job.State = esRunning) then
+    Exit;
+  Pieces.Delete(Index);
+  if Index >= Pieces.Count then
+    Index := Pieces.Count - 1;
+  ShowPieces(Index);
+end;
+
+procedure TMainWindow.MovePieceClick(Sender: TObject);
+var
+  Index, Other: Integer;
+begin
+  Index := SelectedPiece;
+  if (Index < 0) or (Job.State = esRunning) then
+    Exit;
+  Other := Index + (Sender as TButton).Tag;
+  if (Other < 0) or (Other >= Pieces.Count) then
+    Exit;
+  Pieces.Exchange(Index, Other);
+  ShowPieces(Other);
+end;
+
+procedure TMainWindow.ClearPiecesClick(Sender: TObject);
+begin
+  if (Pieces.Count = 0) or (Job.State = esRunning) then
+    Exit;
+  if MessageDlg(Tr(txtClearAsk), mtConfirmation, [mbYes, mbNo], 0) <> mrYes then
+    Exit;
+  Pieces.Clear;
+  ShowPieces(-1);
+end;
+
+procedure TMainWindow.OpenListClick(Sender: TObject);
+var
+  Missing: TStringList;
+begin
+  if not ListOpenDialog.Execute then
+    Exit;
+  Missing := TStringList.Create;
+  try
+    Screen.Cursor := crHourGlass;
+    try
+      try
+        Pieces.LoadFromFile(ListOpenDialog.FileName, Missing);
+      except
+        on Error: Exception do
+        begin
+          Screen.Cursor := crDefault;
+          MessageDlg(Format(Tr(txtListFailed), [Error.Message]), mtError, [mbOK], 0);
+        end;
+      end;
+    finally
+      Screen.Cursor := crDefault;
+    end;
+    ListOpenDialog.InitialDir := ExtractFilePath(ListOpenDialog.FileName);
+    ListSaveDialog.FileName := ListOpenDialog.FileName;
+    ShowPieces(-1);
+    if Missing.Count > 0 then
+      MessageDlg(Format(Tr(txtListMissing), [LineEnding + Missing.Text]), mtWarning, [mbOK], 0);
+  finally
+    Missing.Free;
+  end;
+end;
+
+procedure TMainWindow.SaveListClick(Sender: TObject);
+begin
+  if Pieces.Count = 0 then
+  begin
+    MessageDlg(Tr(txtNoPieces), mtInformation, [mbOK], 0);
+    Exit;
+  end;
+  if ListSaveDialog.FileName = '' then
+    ListSaveDialog.FileName := ExtractFileNameOnly(Pieces[0].FileName) + '.wcut';
+  if ListSaveDialog.InitialDir = '' then
+    ListSaveDialog.InitialDir := ExtractFilePath(Pieces[0].FileName);
+  if not ListSaveDialog.Execute then
+    Exit;
+  try
+    Pieces.SaveToFile(ListSaveDialog.FileName);
+    ListOpenDialog.InitialDir := ExtractFilePath(ListSaveDialog.FileName);
+  except
+    on Error: Exception do
+      MessageDlg(Error.Message, mtError, [mbOK], 0);
+  end;
+end;
+
+function TMainWindow.JoinTarget(const Settings: TExportSettings): string;
+var
+  Base, Suffix: string;
+  Number: Integer;
+begin
+  Result := '';
+  if Pieces.Count = 0 then
+    Exit;
+  Base := ExtractFilePath(Pieces[0].FileName) + ExtractFileNameOnly(Pieces[0].FileName) + '_' + Tr(txtJoined);
+  Suffix := '';
+  if (Settings.Mode = emAccurate) and (Settings.MaxHeight > 0) then
+    Suffix := '_' + IntToStr(Settings.MaxHeight) + 'p';
+  Result := Base + Suffix + '.mp4';
+  Number := 2;
+  while FileExists(Result) do
+  begin
+    Result := Base + Suffix + '_' + IntToStr(Number) + '.mp4';
+    Inc(Number);
+  end;
+end;
+
+procedure TMainWindow.JoinClick(Sender: TObject);
+var
+  Settings: TExportSettings;
+  Difference, Target, TempDir: string;
+  Index: Integer;
+begin
+  if Job.State = esRunning then
+    Exit;
+  if Pieces.Count = 0 then
+  begin
+    MessageDlg(Tr(txtNoPieces), mtInformation, [mbOK], 0);
+    Exit;
+  end;
+  Settings := GetSettings;
+  if (Settings.Mode = emFast) and not PiecesCompatible(Pieces, Difference) then
+  begin
+    if MessageDlg(Format(Tr(txtIncompatible), [LineEnding, Difference, LineEnding + LineEnding]),
+      mtConfirmation, [mbYes, mbNo], 0) <> mrYes then
+      Exit;
+    ModeGroup.ItemIndex := 1;
+    UpdateControls;
+    Settings := GetSettings;
+  end;
+  JoinDialog.Title := Tr(txtJoinTitle);
+  Target := JoinTarget(Settings);
+  JoinDialog.InitialDir := ExtractFilePath(Target);
+  JoinDialog.FileName := ExtractFileName(Target);
+  if not JoinDialog.Execute then
+    Exit;
+  Target := JoinDialog.FileName;
+  if ExtractFileExt(Target) = '' then
+    Target := Target + '.mp4';
+  for Index := 0 to Pieces.Count - 1 do
+    if CompareFilenames(ExpandFileName(Target), ExpandFileName(Pieces[Index].FileName)) = 0 then
+    begin
+      MessageDlg(Tr(txtSameFile), mtError, [mbOK], 0);
+      Exit;
+    end;
+  if FileExists(Target) and
+    (MessageDlg(Format(Tr(txtOverwrite), [Target]), mtConfirmation, [mbYes, mbNo], 0) <> mrYes) then
+    Exit;
+  try
+    BuildJoinJob(Pieces, Target, Settings, Job, TempDir);
+  except
+    on Error: Exception do
+    begin
+      MessageDlg(Error.Message, mtError, [mbOK], 0);
+      Exit;
+    end;
+  end;
+  JoinRunning := True;
+  Job.Start(Target, TempDir);
+  ExportProgress.Position := 0;
+  StatusLabel.Caption := Tr(txtBusy);
+  SaveSettings;
+  UpdateControls;
+end;
+
+procedure TMainWindow.PieceSelect(Sender: TObject; Item: TListItem; Selected: Boolean);
+var
+  Piece: TPiece;
+begin
+  if FUpdating then
+    Exit;
+  UpdateControls;
+  if not Selected or (Item = nil) or (Job.State = esRunning) then
+    Exit;
+  Piece := Pieces[Item.Index];
+  if not Media.Valid or (CompareFilenames(Media.FileName, Piece.FileName) <> 0) then
+    OpenMedia(Piece.FileName);
+  if not Media.Valid or (CompareFilenames(Media.FileName, Piece.FileName) <> 0) then
+    Exit;
+  StartEdit.Text := FormatTime(Piece.StartTime);
+  EndEdit.Text := FormatTime(Piece.EndTime);
+  UpdateLength;
+  SetCurrentTime(Piece.StartTime);
 end;
 
 procedure TMainWindow.WindowShow(Sender: TObject);
@@ -740,6 +1140,17 @@ begin
   WholeButton.Enabled := HaveFile and not Running;
   for Index := 0 to High(StepButtons) do
     StepButtons[Index].Enabled := HaveFile;
+  AddPieceButton.Enabled := HaveFile and not Running;
+  ReplacePieceButton.Enabled := HaveFile and not Running and (PieceView.Selected <> nil);
+  DeletePieceButton.Enabled := not Running and (PieceView.Selected <> nil);
+  UpButton.Enabled := not Running and (PieceView.Selected <> nil) and (PieceView.Selected.Index > 0);
+  DownButton.Enabled := not Running and (PieceView.Selected <> nil) and
+    (PieceView.Selected.Index < Pieces.Count - 1);
+  ClearButton.Enabled := not Running and (Pieces.Count > 0);
+  OpenListButton.Enabled := not Running;
+  SaveListButton.Enabled := Pieces.Count > 0;
+  JoinButton.Enabled := not Running and (Pieces.Count > 0);
+  PieceView.Enabled := not Running;
 end;
 
 procedure TMainWindow.OpenClick(Sender: TObject);
@@ -788,7 +1199,10 @@ begin
     (MessageDlg(Format(Tr(txtOverwrite), [Target]), mtConfirmation, [mbYes, mbNo], 0) <> mrYes) then
     Exit;
   Args := BuildExportArgs(Media.FileName, Target, StartSec, EndSec - StartSec, GetSettings, Media);
-  Job.Start(Args, EndSec - StartSec, Target);
+  Job.Clear;
+  Job.AddStep(Args, EndSec - StartSec, Target);
+  JoinRunning := False;
+  Job.Start(Target, '');
   ExportProgress.Position := 0;
   StatusLabel.Caption := Tr(txtBusy);
   SaveSettings;
@@ -944,14 +1358,21 @@ begin
         begin
           StatusText := Format(Tr(txtProgress), [Round(Job.Fraction * 100)]);
           TimeLeft := Job.SecondsLeft;
+          if Job.StepCount > 1 then
+            StatusText := StatusText + ', ' + Format(Tr(txtStep), [Job.CurrentStep + 1, Job.StepCount]);
           if (Job.Speed <> '') and (TimeLeft >= 0) then
             StatusText := StatusText + ', ' + Format(Tr(txtRemaining), [Job.Speed, FormatTime(TimeLeft, False)]);
           StatusLabel.Caption := StatusText;
         end;
       esDone:
         begin
-          StatusLabel.Caption := Format(Tr(txtExportDone), [Job.Target]);
-          OutputEdit.Text := DefaultTarget;
+          if JoinRunning then
+            StatusLabel.Caption := Format(Tr(txtJoinDone), [Job.Target])
+          else
+          begin
+            StatusLabel.Caption := Format(Tr(txtExportDone), [Job.Target]);
+            OutputEdit.Text := DefaultTarget;
+          end;
           UpdateControls;
         end;
       esFailed:
@@ -971,8 +1392,24 @@ begin
   { typing in a text field is left alone }
   if (ActiveControl is TEdit) or (ActiveControl is TMemo) then
     Exit;
+  { in the list the arrows move the selection; Delete removes the piece }
+  if ActiveControl = PieceView then
+  begin
+    if Key = VK_DELETE then
+    begin
+      DeletePieceClick(nil);
+      Key := 0;
+    end;
+    Exit;
+  end;
   if not Media.Valid then
     Exit;
+  if Key = VK_A then
+  begin
+    AddPieceClick(nil);
+    Key := 0;
+    Exit;
+  end;
   case Key of
     VK_LEFT, VK_RIGHT:
       begin
